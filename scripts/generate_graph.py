@@ -106,6 +106,30 @@ PRESETS = {
         "reciprocity": 0.55,
         "mutualize_frac": 0.18,
         "p_unfollowed": 0.13,
+        "sybil_frac": 0.0,
+    },
+    # Explicit adversarial sybil-stress scenario on the typical-social pattern.
+    "sybil-stress": {
+        "nodes": 2000,
+        "isolate_frac": 0.02,
+        "p_out_zero": 0.148,
+        "p_out_one": 0.224,
+        "out_median": 13.0,
+        "out_sigma": 1.2,
+        "in_alpha": 3.5,
+        "fitness_cap": 8.0,
+        "communities": 30,
+        "community_alpha": 0.6,
+        "homophily": 0.80,
+        "closure": 0.0,
+        "reciprocity": 0.55,
+        "mutualize_frac": 0.18,
+        "p_unfollowed": 0.13,
+        "sybil_frac": 1.5,
+        "sybil_strategy": "clique",
+        "sybil_targets": 2,
+        "sybil_cell_size": 25,
+        "sybil_inflow_frac": 0.20,
     },
     # Directed "who trusts whom" graph (SNAP soc-Epinions1).
     "epinions-trust": {
@@ -739,7 +763,8 @@ def generate(args):
         for idx, u in enumerate(sybil_ids):
             mode = args.sybil_strategy
             if mode == "mixed":
-                mode = "clique" if idx % 2 == 0 else "star"
+                # whole cells alternate between clique cells and star cells
+                mode = "clique" if ((idx // cell) % 2 == 0) else "star"
             if mode == "clique":
                 cell_id = idx // cell
                 peers = sybil_ids[cell_id * cell:(cell_id + 1) * cell]
@@ -749,39 +774,16 @@ def generate(args):
                     add_sybil_edge(u, rng.choice(targets))
             else:  # star
                 add_sybil_edge(u, rng.choice(targets))
-        # Sybil inflow: a fraction of organic accounts redirect one existing
-        # outgoing follow to a sybil (fake-follower capture without changing
-        # their out-degree). This is the channel by which sybils get trust.
+        # Sybil inflow: a fraction of organic accounts add one extra outgoing
+        # follow to a sybil (additive overlay; the honest base graph remains
+        # intact when sybils are excluded later).
         if args.sybil_inflow_frac > 0:
-            edge_pos = {(u, v): i for i, (u, v) in enumerate(edges)}
             victims_pool = [u for u in active
-                            if u not in hubs and u not in hub_only and following[u]]
+                            if u not in hubs and u not in hub_only]
             n_victims = min(len(victims_pool),
                             int(round(args.sybil_inflow_frac * len(active))))
             for vi in rng.sample(range(len(victims_pool)), n_victims):
-                victim = victims_pool[vi]
-                if not following[victim]:
-                    continue
-                syb = rng.choice(sybil_ids)
-                if syb in following[victim]:
-                    continue
-                cand_w = [w for w in following[victim]
-                          if following[w] or indeg[w] > 1]
-                if not cand_w:
-                    continue
-                w = rng.choice(cand_w)
-                idx = edge_pos.pop((victim, w), None)
-                if idx is None:
-                    continue
-                following[victim].remove(w)
-                if victim in followers[w]:
-                    followers[w].remove(victim)
-                indeg[w] -= 1
-                following[victim].add(syb)
-                followers[syb].append(victim)
-                indeg[syb] += 1
-                edges[idx] = (victim, syb)
-                edge_pos[(victim, syb)] = idx
+                add_sybil_edge(victims_pool[vi], rng.choice(sybil_ids))
 
     # --- optional signed edges ---
     use_sign = (args.negative_oneway_frac > 0 or
@@ -898,8 +900,8 @@ def main():
         description=__doc__.splitlines()[0],
         argument_default=argparse.SUPPRESS,
     )
-    ap.add_argument("--preset", choices=["none", *PRESETS.keys()], default="none",
-                    help="start from a calibrated preset (explicit flags override it)")
+    ap.add_argument("--preset", choices=["none", *PRESETS.keys()], default="typical-social",
+                    help="start from a calibrated preset (default: typical-social)")
     ap.add_argument("--nodes", type=int, help="number of base accounts")
     ap.add_argument("--seed", type=int)
     ap.add_argument("--out", required=True, help="output edge CSV")

@@ -1527,6 +1527,9 @@ def main():
     ap.add_argument("--time-col", help="timestamp column name or index")
     ap.add_argument("--sign-col",
                     help="signed edges: sign column name or index (+1 trust / -1 distrust)")
+    ap.add_argument("--truth", help="truth-role CSV (id,community,role) to exclude a role from profiling")
+    ap.add_argument("--exclude-role", default="sybil",
+                    help="role to exclude when --truth is given (default: sybil)")
     ap.add_argument("--json", help="write full profile JSON here")
     ap.add_argument("--quiet", action="store_true", help="do not print summary")
     ap.add_argument("--sampling-frame",
@@ -1544,11 +1547,25 @@ def main():
             args.edges, args.source_col, args.target_col, args.time_col
         )
     extra_nodes = load_nodes(args.nodes, args.node_col) if args.nodes else []
+    excluded_truth = set()
+    if args.truth:
+        roles = load_truth_roles(args.truth)
+        excluded_truth = {ident for ident, role in roles.items()
+                          if role == args.exclude_role}
+        edges_map = {k: v for k, v in edges_map.items()
+                     if k[0] not in excluded_truth and k[1] not in excluded_truth}
+        if edge_signs is not None:
+            edge_signs = {k: v for k, v in edge_signs.items()
+                          if k[0] not in excluded_truth and k[1] not in excluded_truth}
+        extra_nodes = [x for x in extra_nodes if x not in excluded_truth]
     result = profile(edges_map, extra_nodes, duplicates,
                      label=Path(args.edges).as_posix(),
                      sampling_frame=args.sampling_frame,
                      self_loops=self_loops,
                      edge_signs=edge_signs)
+    if args.truth:
+        result["excluded_truth_role"] = args.exclude_role
+        result["excluded_truth_nodes"] = len(excluded_truth)
     if not args.quiet:
         print_summary(result)
     if args.json:

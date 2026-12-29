@@ -211,9 +211,11 @@ same-sign; 2,348 both-negative pairs; 2,703 mixed-sign pairs; negative edges are
     (out-degree ≤ `local_closure_max_degree`) get a degree-preserving triangle
     closure among their followees.
 13. **Sybils:** `sybil_frac * N` extra accounts with `clique`/`star`/`mixed`
-    topology, target hubs, cell size, and optional `sybil_inflow_frac` redirecting
-    one existing follow per victim (out-degree preserved). Sybils are excluded
-    from shared pretrust.
+    topology (`mixed` alternates whole cells clique/star), target hubs, cell
+    size, and optional additive `sybil_inflow_frac` (extra follow from organic
+    victims to sybils; honest edges are untouched). Sybils are excluded from
+    shared pretrust membership, and pretrust popularity is ranked using
+    non-sybil followers only.
 14. **Signed edges:** optional `negative_oneway_frac`,
     `negative_mutual_pair_frac`, `negative_mutual_mixed_frac`; output gets a
     `sign` column (+1/−1).
@@ -240,7 +242,7 @@ same-sign; 2,348 both-negative pairs; 2,703 mixed-sign pairs; negative edges are
 | `--utility-hubs`, `--utility-leaf-frac`, `--utility-hub-boost`, `--utility-hub-out-degree` | 0 / 0 / 1 / 0 | default-follow hub artifact |
 | `--local-closure-frac`, `--local-closure-max-degree` | 0 / 6 | low-degree triangle closure |
 | `--age-attachment` | 0 | older-account attachment bias |
-| `--sybil-frac`, `--sybil-strategy`, `--sybil-targets`, `--sybil-cell-size`, `--sybil-inflow-frac` | 1.5 / clique / 2 / 25 / 0.20 | sybil layer (measured presets explicitly set 0) |
+| `--sybil-frac`, `--sybil-strategy`, `--sybil-targets`, `--sybil-cell-size`, `--sybil-inflow-frac` | 1.5 / clique / 2 / 25 / 0.20 | sybil overlay (BASE defaults; all honest presets set `sybil_frac=0`; `sybil-stress` enables it; UI default overlay) |
 | `--negative-oneway-frac`, `--negative-mutual-pair-frac`, `--negative-mutual-mixed-frac` | 0 | signed edge generation |
 | `--timestamps`, `--span-days`, `--edge-delay-days`, `--edge-burst-frac`, `--burst-days` | off / 730 / 30 / 0 / 5 | temporal generation |
 
@@ -253,7 +255,8 @@ measured external pattern; explicit flags override any knob, including `--nodes`
 
 | Preset | Fits | Source |
 | --- | --- | --- |
-| `typical-social` **(default)** | cross-dataset median typical pattern + default sybil overlay (1.5× honest accounts, cliques, 20% inflow) | median of Epinions / Slashdot / FediData / Bluesky |
+| `typical-social` **(default pattern)** | honest structural baseline from cross-dataset medians (exploratory mixed-regime; sybil_frac=0) | median of Epinions / Slashdot / FediData / Bluesky |
+| `sybil-stress` | same pattern + majority sybil overlay (1.5× honest, clique cells 25, 20% additive inflow) | explicit adversarial stress scenario |
 | `epinions-trust` | directed who-trusts-whom | SNAP `soc-Epinions1` |
 | `slashdot-symmetric` | reciprocal friend graph | SNAP `soc-Slashdot0902` |
 | `fedi-mastodon` | federated Mastodon follows | FediData |
@@ -266,12 +269,20 @@ measured external pattern; explicit flags override any knob, including `--nodes`
 out mean 17.17, out0 16.9%, out1 21.2%, top-10 3.2%, mutual 38.7% /
 reciprocity 24.0%, clustering .244, modularity .600, validators 80.3%, sources
 14.3%, validator out=1 23.8% (target 34.0%), transitivity .084 (target .029).
-Its sybil layer is on by default: `sybil_frac=1.5` (more sybils than honest
-accounts), `sybil_strategy=clique`, `sybil_cell_size=25`,
-`sybil_inflow_frac=0.20`. Measured presets set `sybil_frac=0`; sybils are
-excluded from SCP/FBA (and from pattern comparison) but included in EigenTrust,
-where the UI reports sybil trust share vs honest trust, capture multiple,
-majority/over/under-represented status and selected-POV capture.
+`typical-social` is an **honest structural baseline** (`sybil_frac=0`). Sybils
+are an independent overlay: `sybil-stress` adds the majority stress scenario
+(`sybil_frac=1.5`, `sybil_strategy=clique`, `sybil_cell_size=25`,
+`sybil_inflow_frac=0.20`), and the UI starts with that overlay on top of
+`typical-social` while preserving the honest base graph. This is an
+**exploratory mixed-regime baseline**, not a validated empirical clone: it
+misses transitivity (.084 vs target .029), top-10 share (3.2% vs 2.0%),
+validator out=1 (23.8% vs 34%), modularity (.600 vs .528) and is
+scale-dependent; only selected margins match. Sybil inflow is additive (extra
+follows to sybils), so excluding sybils restores the honest base graph exactly.
+Sybils are excluded from SCP/FBA only in an explicit **oracle** mode (known
+labels) and excluded from pattern comparison; they are always included in
+EigenTrust, where UI reports share vs honest share, capture multiple vs account
+share, majority/over/under status and selected-POV capture.
 
 Fit snapshots (single seed; scale noted; approximate regime points, not clones):
 
@@ -354,23 +365,42 @@ a single failing 2/3 run as a graph artifact.
   approaching personalized PageRank. A second mode anchors 100% on the node
   itself (classic PPR). Dangling mass is redistributed via the same teleport
   vector.
-- Both regimes contract asymptotically at `(1−α)` per power iteration; their
-  transient differs (lab plots L1 delta per iteration).
-- **Sybil simulation:** defaults have **1.5 sybils per honest account** (60% of
-  accounts), clique strategy with cell size 25, targets 2, inflow 20%. Sybils
-  need inflow (`sybil_inflow_frac`, organic accounts redirecting one follow to
-  a sybil) or pre-trust membership to gain weight; a closed sybil clique alone
-  gets zero stationary trust (α leaks to pre-trust), with inflow it amplifies
-  mass by roughly `(1−α)/α`. **Sybils are excluded from SCP/FBA** (and from
-  pattern comparison in the UI); EigenTrust includes them and reports sybil
-  trust share vs honest share, capture multiple vs account share, top-10
-  presence, majority/over/under-represented status, and selected-POV share.
+- Both regimes have `(1−α)` as a contraction bound per power iteration, but
+  iteration counts are **not** a head-to-head speed comparison: starting
+  vectors differ, and the actual rate depends on the operator's second
+  eigenvalue (dangling-mass handling differs between shared and personal
+  pre-trust). The lab plots L1 delta per iteration as a diagnostic trace.
+- **Sybil simulation:** the default overlay is a **majority-sybil stress
+  scenario**: 1.5 sybils per honest account (60% of accounts), clique cells of
+  25, targets 2, 20% additive inflow. This is not an empirical typical bot
+  prevalence (FediData labels suggest 5–10%). Sybils need inflow
+  (`sybil_inflow_frac`, extra organic follows to sybils; additive so removing
+  sybils restores the honest graph) or pre-trust membership to gain weight; a
+  closed clique alone gets zero stationary mass, with inflow it amplifies by
+  ≈(1−α)/α minus target-edge leakage. **Capture multiple vs account share**
+  is sensitive to injected sybil count and should not be read alone as attack
+  strength: with fixed inflow, smaller realistic sybil fractions can capture
+  more relative share than the 60% stress default; sweep
+  sybil_frac × inflow × strategy × cell size. Sybils are excluded from SCP/FBA
+  only when the explicit oracle mode is on (known labels); unchecking it lets
+  sybils participate in SCP. They are always included in EigenTrust, which
+  reports sybil trust share, honest share, capture multiple, top-10 presence,
+  majority/over/under-represented status, and selected-POV share.
+- **Catastrophic honest POVs:** the lab computes every honest account's POV
+  sybil trust share for all nodes exactly in two reverse solves
+  (`a = 1 + (1−α) C a`, `r = 1_S + (1−α) C r`; self share = r_i/a_i,
+  own-followees share = Σ_followees r / Σ_followees a) and reports how many
+  honest accounts give sybils **>50% of POV trust mass** in both personal
+  pre-trust modes. Those honest nodes get amber rings + halos on the graph and can be
+  isolated with the `Catastrophic honest POV (>50% sybil)` color mode. Default
+  majority-sybil stress graph: 58/800 (7.2%) honest nodes in own-followees mode,
+  29/800 (3.6%) in self-PPR mode.
 
 ---
 
 ## 8. Verification and tools
 
-- `python3 scripts/test_pattern.py`: **32 tests** covering profiler analytics
+- `python3 scripts/test_pattern.py`: **34 tests** covering profiler analytics
   (Gini, discrete tail tie handling, clustering, modularity, spectral gap,
   active communities, self loops, signed profile, overlap invariants), generator
   side-effect fixes (falls/lives, mutualize/out-degree preservation, sybil
@@ -388,3 +418,32 @@ a single failing 2/3 run as a graph artifact.
 - Future work: full multilevel Louvain/Leiden + truth recovery metrics, stronger
   local-clique generator, unbiased/timed modern follow sample, signed
   EigenTrust/SCP variants, temporal preset fitting, `modern-follow` empirical fit.
+
+
+---
+
+## P0 safety corrections (latest)
+
+- `typical-social` is an honest structural preset (`sybil_frac=0`); `sybil-stress`
+  is the explicit majority-sybil scenario; UI keeps sybils as an independent
+  overlay and preserves the honest pattern comparison.
+- Sybil inflow is additive: excluding sybils restores the honest base graph
+  exactly (tested).
+- SCP uses the full graph with `exclude_nodes` for oracle mode (default when
+  truth roles exist) or no exclusion for non-oracle participant mode (CLI
+  `--scp-include-sybils`, UI checkbox "Exclude sybils (oracle)"). `analyze_scp`
+  reports `excluded_nodes`/`sybil_mode` correctly and `profile_graph.py
+  --truth ... --exclude-role sybil` supports honest-only profiling.
+- EigenTrust pretrust popularity ranks by followers from non-sybil accounts
+  only; sybil follows can no longer promote honest accounts into pretrust.
+- UI sybil denominators fixed: organic followers as share of honest accounts,
+  inflow edges as share of organic out-edges; sybil POV shows an explicit
+  warning; capture-multiple caveat and convergence diagnostic wording added.
+- Fixed missing UI TARGETS for `fedi-mastodon` and `bluesky-modern`, and
+  `typical-social` out_p90 target (44.0).
+- Mixed sybil strategy alternates whole cells (clique cell vs star cell)
+  instead of mixing star nodes into clique peer lists.
+- Benchmark default preset is `typical-social`; adds
+  `--scp-include-sybils` and sybil-mode columns.
+- Tests: 34 passing (incl. all-node POV sybil-share formula vs direct POV and
+  Python↔JS parity).

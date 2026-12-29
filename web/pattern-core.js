@@ -74,6 +74,30 @@
       reciprocity: 0.55,
       mutualize_frac: 0.18,
       p_unfollowed: 0.13,
+      sybil_frac: 0.0,
+    },
+    "sybil-stress": {
+      label: "Sybil-stress (typical pattern + majority sybils)",
+      nodes: 2000,
+      isolate_frac: 0.02,
+      p_out_zero: 0.148,
+      p_out_one: 0.224,
+      out_median: 13.0,
+      out_sigma: 1.2,
+      in_alpha: 3.5,
+      fitness_cap: 8.0,
+      communities: 30,
+      community_alpha: 0.6,
+      homophily: 0.80,
+      closure: 0.0,
+      reciprocity: 0.55,
+      mutualize_frac: 0.18,
+      p_unfollowed: 0.13,
+      sybil_frac: 1.5,
+      sybil_strategy: "clique",
+      sybil_targets: 2,
+      sybil_cell_size: 25,
+      sybil_inflow_frac: 0.20,
     },
     "epinions-trust": {
       label: "Epinions (directed trust)",
@@ -191,7 +215,7 @@
     "typical-social": {
       label: "Cross-dataset median (Epinions · Slashdot · FediData · Bluesky)",
       nodes: 0, edges: 0,
-      out_mean: 17.13, out_median: 2.5, out_p90: 41.5, out_frac_zero: 0.165,
+      out_mean: 17.13, out_median: 2.5, out_p90: 44.0, out_frac_zero: 0.165,
       out_frac_one: 0.221, out_gini: 0.787, in_gini: 0.815,
       in_top1: 0.0042, in_top10: 0.0199, in_alpha: 2.53,
       isolate_frac: 0.0, sink_frac: 0.165, source_frac: 0.141,
@@ -211,6 +235,30 @@
       scc_frac: 0.42466, transitivity: 0.01808, clustering: 0.25558,
       assortativity: -0.04065, modularity: 0.41329,
       validators_frac: 0.76356, validator_out1: 0.48949,
+    },
+    "fedi-mastodon": {
+      label: "FediData Mastodon (64,345 nodes, 1,523,736 following edges)",
+      nodes: 64345, edges: 1523736,
+      out_mean: 23.68072, out_median: 3, out_p90: 67, out_frac_zero: 0.39389,
+      out_frac_one: 0.04384, out_gini: 0.78126, in_gini: 0.77084,
+      in_top1: 0.00312, in_top10: 0.02024, in_alpha: 2.66752,
+      isolate_frac: 0.0849, sink_frac: 0.30899, source_frac: 0.06826,
+      mutual_frac: 0.27193, reciprocity: 0.15736, giant_frac: 0.91298,
+      scc_frac: 0.52332, transitivity: 0.08205, clustering: 0.23291,
+      assortativity: -0.08024, modularity: 0.65261,
+      validators_frac: 0.58266, validator_out1: 0.0901,
+    },
+    "bluesky-modern": {
+      label: "Bluesky 2025 snapshot (full degree stats + 1/8 induced sample for closure/community/SCP)",
+      nodes: 4099699, edges: 144581603,
+      out_mean: 35.26639, out_median: 8, out_p90: 75, out_frac_zero: 0.03483,
+      out_frac_one: 0.14077, out_gini: 0.77529, in_gini: 0.88487,
+      in_top1: 0.00533, in_top10: 0.01835, in_alpha: 2.40,
+      isolate_frac: 0.0, sink_frac: 0.03483, source_frac: 0.21385,
+      mutual_frac: 0.3867, reciprocity: 0.240, giant_frac: 0.969,
+      scc_frac: 0.501, transitivity: 0.017, clustering: 0.258,
+      assortativity: -0.059, modularity: 0.643,
+      validators_frac: 0.876, validator_out1: 0.314,
     },
     "slashdot-symmetric": {
       label: "SNAP soc-Slashdot0902 (82,168 nodes, 870,161 edges)",
@@ -362,6 +410,10 @@
       throw new Error("sybil_frac must be in [0, 5]");
     if (params.sybil_inflow_frac < 0 || params.sybil_inflow_frac > 1)
       throw new Error("sybil_inflow_frac must be in [0, 1]");
+    if (!["mixed", "clique", "star"].includes(params.sybil_strategy))
+      throw new Error("sybil_strategy must be mixed/clique/star");
+    if (params.sybil_targets < 1 || params.sybil_cell_size < 0)
+      throw new Error("bad sybil_targets / sybil_cell_size");
     if (params.out_mode_degree < 0 || params.out_mode_frac < 0 || params.out_mode_frac > 1)
       throw new Error("bad out_mode_degree/out_mode_frac");
     if (params.pa_prior < 0 || params.pa_exponent <= 0)
@@ -764,12 +816,13 @@
           followingList[u].push(v);
           followers[v].push(u);
           edges.push([u, v]);
+          if (v < n) indeg[v] += 1;
         }
       }
       for (let idx = 0; idx < sybilIds.length; idx++) {
         const u = sybilIds[idx];
         let mode = params.sybil_strategy;
-        if (mode === "mixed") mode = idx % 2 === 0 ? "clique" : "star";
+        if (mode === "mixed") mode = (Math.floor(idx / cell) % 2 === 0) ? "clique" : "star";
         if (mode === "clique") {
           const cellId = Math.floor(idx / cell);
           const peers = sybilIds.slice(cellId * cell, (cellId + 1) * cell);
@@ -779,38 +832,14 @@
           addSybilEdge(u, choice(rng, targets));
         }
       }
-      // Sybil inflow: a fraction of organic accounts redirect one existing
-      // outgoing follow to a sybil (out-degree preserved).
+      // Sybil inflow: additive extra follow from a fraction of organic accounts
+      // to a sybil (honest base graph stays intact when sybils are excluded).
       if (params.sybil_inflow_frac > 0) {
-        const edgePos = new Map();
-        for (let i = 0; i < edges.length; i++) edgePos.set(edges[i][0] + "," + edges[i][1], i);
-        const victimPool = active.filter(u => !hubSet.has(u) && !hubOnly.has(u) && !unfollowable.has(u) && followingList[u].length > 0);
+        const victimPool = active.filter(u => !hubSet.has(u) && !hubOnly.has(u));
         const nVictims = Math.min(victimPool.length,
           Math.round(params.sybil_inflow_frac * active.length));
         for (const vi of sampleIndices(rng, victimPool.length, nVictims)) {
-          const victim = victimPool[vi];
-          if (!followingList[victim].length) continue;
-          const syb = choice(rng, sybilIds);
-          if (followingSet[victim].has(syb)) continue;
-          const candW = followingList[victim].filter(w =>
-            followingList[w].length > 0 || indeg[w] > 1);
-          if (!candW.length) continue;
-          const w = choice(rng, candW);
-          const idx = edgePos.get(victim + "," + w);
-          if (idx === undefined) continue;
-          edgePos.delete(victim + "," + w);
-          followingSet[victim].delete(w);
-          const wi = followingList[victim].indexOf(w);
-          if (wi >= 0) followingList[victim].splice(wi, 1);
-          const fw = followers[w];
-          const vIdx = fw.indexOf(victim);
-          if (vIdx >= 0) fw.splice(vIdx, 1);
-          if (w < n) indeg[w] -= 1;
-          followingSet[victim].add(syb);
-          followingList[victim].push(syb);
-          followers[syb].push(victim);
-          edges[idx] = [victim, syb];
-          edgePos.set(victim + "," + syb, idx);
+          addSybilEdge(victimPool[vi], choice(rng, sybilIds));
         }
       }
     }
@@ -1327,8 +1356,8 @@
                       ids = null, excludeNodes = null) {
     const n = outSets.length;
     let nHonest = n;
-    if (excludeNodes && excludeNodes.length) {
-      const excluded = new Set(excludeNodes);
+    if (excludeNodes && (excludeNodes.size || excludeNodes.length)) {
+      const excluded = excludeNodes instanceof Set ? excludeNodes : new Set(excludeNodes);
       let inRange = 0;
       for (const u of excluded) if (u >= 0 && u < n) inRange++;
       nHonest = n - inRange;
@@ -1456,6 +1485,7 @@
       validator_edges: validatorEdges,
       validator_mean_out: nv ? validatorEdges / nv : 0,
       validator_frac_out_1: nv ? out1 / nv : 0,
+      validator_frac_out_le_2: nv ? validators.reduce((a, u) => a + (outV[u].size <= 2 ? 1 : 0), 0) / nv : 0,
       closed_dyads: closedDyads,
       waves: waves.map(w => w.length),
       num_waves: waves.length,
@@ -1488,8 +1518,14 @@
       }
     }
     const pool = cand.length ? cand : Array.from({ length: n }, (_, i) => i);
+    const popScore = (u) => {
+      if (!sybilSetForPretrust) return inSets[u].size;
+      let c = 0;
+      for (const v of inSets[u]) if (!sybilSetForPretrust.has(v)) c++;
+      return c;
+    };
     pool.sort((a, b) => {
-      const d = inSets[b].size - inSets[a].size;
+      const d = popScore(b) - popScore(a);
       if (d !== 0) return d;
       const ta = ids ? ids[a] : a, tb = ids ? ids[b] : b;
       return ta < tb ? -1 : ta > tb ? 1 : 0;
@@ -1532,7 +1568,7 @@
     let top10 = 0;
     for (let i = 0; i < Math.min(10, order.length); i++) top10 += t[order[i]];
     const out = {
-      alpha, pretrust_size: pretrust.length,
+      alpha, pretrust_size: pretrust.length, pretrust_nodes: pretrust.slice(),
       iterations, converged: delta <= tol, final_delta: delta,
       top1_share: t[order[0]], top10_share: top10,
       gini: gini(t), top_node: order[0],
@@ -1625,6 +1661,86 @@
     return out;
   }
 
+  // Exact all-node POV sybil shares via two reverse linear solves.
+  // a = 1 + (1-alpha) C a ; r = 1_S + (1-alpha) C r
+  // self-POV share(i) = r_i/a_i ; followees-POV share(i) = sum_f r_f / sum_f a_f
+  function analyzeSybilPovShares(outSets, inSets, sybilNodes, alpha = 0.15,
+                                 tol = 1e-10, maxIter = 2000) {
+    const n = outSets.length;
+    const sybSet = sybilNodes
+      ? (sybilNodes instanceof Set ? sybilNodes : new Set(sybilNodes))
+      : new Set();
+    const outArr = new Array(n);
+    for (let i = 0; i < n; i++) outArr[i] = Array.from(outSets[i]);
+    const solve = (source) => {
+      let x = Float64Array.from(source);
+      const oneMinus = 1 - alpha;
+      for (let it = 0; it < maxIter; it++) {
+        const nx = new Float64Array(n);
+        let delta = 0;
+        for (let i = 0; i < n; i++) {
+          const outs = outArr[i];
+          let v = source[i];
+          if (outs.length) {
+            let s = 0;
+            for (let k = 0; k < outs.length; k++) s += x[outs[k]];
+            v += oneMinus * (s / outs.length);
+          }
+          nx[i] = v;
+          delta += Math.abs(v - x[i]);
+        }
+        x = nx;
+        if (delta < tol) break;
+      }
+      return x;
+    };
+    const ones = new Float64Array(n);
+    ones.fill(1);
+    const a = solve(ones);
+    const srcS = new Float64Array(n);
+    for (const u of sybSet) if (u >= 0 && u < n) srcS[u] = 1;
+    const r = solve(srcS);
+    const selfShares = new Float64Array(n);
+    const followShares = new Float64Array(n);
+    let honestCount = 0;
+    for (let i = 0; i < n; i++) {
+      selfShares[i] = a[i] > 0 ? r[i] / a[i] : 0;
+      if (!sybSet.has(i)) honestCount++;
+      const outs = outArr[i];
+      if (outs.length) {
+        let num = 0, den = 0;
+        for (let k = 0; k < outs.length; k++) {
+          num += r[outs[k]]; den += a[outs[k]];
+        }
+        followShares[i] = den > 0 ? num / den : 0;
+      } else {
+        followShares[i] = selfShares[i];
+      }
+    }
+    const summarize = (shares) => {
+      let cnt = 0, sum = 0;
+      for (let i = 0; i < n; i++) {
+        if (sybSet.has(i)) continue;
+        const v = shares[i];
+        sum += v;
+        if (v > 0.5) cnt++;
+      }
+      return {
+        catastrophic_count: cnt,
+        catastrophic_fraction: honestCount ? cnt / honestCount : 0,
+        mean_honest_share: honestCount ? sum / honestCount : 0,
+        shares,
+      };
+    };
+    return {
+      alpha, threshold: 0.5,
+      honest_nodes: honestCount,
+      sybil_nodes: sybSet.size,
+      followees: summarize(followShares),
+      self: summarize(selfShares),
+    };
+  }
+
   // ---------------------------------------------------------------- analyze --
   function analyzeGraph(graph, opts) {
     opts = opts || {};
@@ -1633,7 +1749,11 @@
     const alpha = opts.eigentrust_alpha != null ? opts.eigentrust_alpha : 0.15;
     const pretrustSize = opts.pretrust_size != null ? opts.pretrust_size : 20;
     const profile = computeProfile(graph);
-    const scp = analyzeScp(profile.outSets, profile.inSets, th, genesisSize, graph.ids, graph.sybilIds);
+    const includeS = !!opts.scp_include_sybils;
+    const scp = analyzeScp(profile.outSets, profile.inSets, th, genesisSize, graph.ids,
+      includeS ? null : graph.sybilIds);
+    scp.sybil_mode = (graph.sybilIds && graph.sybilIds.length)
+      ? (includeS ? "participant" : "oracle_excluded") : "no_sybils";
     const et = analyzeEigenTrust(profile.outSets, profile.inSets, alpha, pretrustSize,
       graph.sybilIds, 1e-10, 500, graph.ids);
     return { profile, scp, eigentrust: et, graph };
@@ -1642,6 +1762,6 @@
   return {
     BASE_DEFAULTS, PRESETS, TARGETS,
     generateGraph, computeProfile, analyzeScp, analyzeEigenTrust,
-    analyzeEigenTrustPOV, analyzeGraph, gini,
+    analyzeEigenTrustPOV, analyzeSybilPovShares, analyzeGraph, gini,
   };
 });

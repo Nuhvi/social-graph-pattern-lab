@@ -50,7 +50,8 @@ Fitted against external public datasets (not one platform):
 
 | Preset | Reference pattern |
 | --- | --- |
-| `typical-social` **(default)** | cross-dataset median pattern, with sybils enabled by default (1.5× honest accounts; sybils excluded from FBA/SCP, included in EigenTrust capture) |
+| `typical-social` **(default pattern)** | honest structural baseline from cross-dataset medians (exploratory, mixed-regime) |
+| `sybil-stress` | same pattern + majority sybil overlay (1.5× honest accounts, clique cells, 20% inflow) |
 | `epinions-trust` | SNAP `soc-Epinions1` directed trust graph |
 | `slashdot-symmetric` | SNAP `soc-Slashdot0902` symmetric friendship graph |
 | `fedi-mastodon` | FediData Mastodon federated follow graph |
@@ -65,10 +66,18 @@ gaps and methodology are documented in `docs/social-graph-pattern.md`.
 Open [`web/pattern-lab.html`](web/pattern-lab.html) directly in a browser
 (works over `file://`).
 
-- **EigenTrust & Sybils tab (default):** starts from `typical-social` with more
-  sybil accounts than honest accounts; shows sybil trust capture (share, honest
-  share, capture multiple, top-10 presence, majority/over/under status), global
-  EigenTrust vs personal POV (own followees or self-anchored PPR), convergence
-  chart, graph coloring by score/POV/sybil/role.
+- **EigenTrust & Sybils tab (default):** starts from the honest `typical-social`
+  pattern plus an independent sybil overlay (default majority stress: 1.5× as
+  many sybils as honest accounts, clique cells, 20% additive inflow); shows
+  sybil trust capture (share, honest share, capture multiple vs account share,
+  top-10 presence, majority/over/under status), **catastrophic-POV count**
+  (honest accounts whose POV gives sybils >50% trust mass, with red rings on the
+  graph and a dedicated color mode), global EigenTrust vs personal POV (own
+  followees or self-anchored PPR), convergence chart, graph coloring by
+  score/POV/sybil/catastrophic/role. Inflow is additive, so removing sybils
+  restores the honest base graph exactly.
 - **FBA / SCP tab (secondary):** SCP cascade metrics, wave timeline,
-  pattern-vs-target comparison, graph colored by wave/community/role.
+  pattern-vs-target comparison, graph colored by wave/community/role. Sybils
+  are excluded by default in an explicitly labelled **oracle** mode (known
+  labels); uncheck "Exclude sybils (oracle)" to let sybils participate like any
+  validator.

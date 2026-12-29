@@ -150,13 +150,17 @@ class ProfilerTests(unittest.TestCase):
 
 
 class GeneratorTests(unittest.TestCase):
-    def test_default_preset_and_sybil_majority(self):
+    def test_default_preset_and_sybil_stress(self):
         self.assertGreater(gg.BASE_DEFAULTS["sybil_frac"], 1.0)
         self.assertIn("typical-social", gg.PRESETS)
+        self.assertIn("sybil-stress", gg.PRESETS)
+        merged = dict(gg.BASE_DEFAULTS)
+        merged.update(gg.PRESETS["typical-social"])
+        self.assertEqual(merged["sybil_frac"], 0.0)  # honest structural baseline
         with tempfile.TemporaryDirectory() as td:
             td2 = tempfile.mkdtemp()
             p = dict(gg.BASE_DEFAULTS)
-            p.update(gg.PRESETS["typical-social"])
+            p.update(gg.PRESETS["sybil-stress"])
             p.update(nodes=100, seed=3, out=str(Path(td2) / "e.csv"),
                      truth_out=str(Path(td2) / "t.csv"), nodes_out=None)
             gg.validate_params(p)
@@ -171,7 +175,7 @@ class GeneratorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td2 = tempfile.mkdtemp()
             p = dict(gg.BASE_DEFAULTS)
-            p.update(gg.PRESETS["typical-social"])
+            p.update(gg.PRESETS["sybil-stress"])
             p.update(nodes=160, seed=4, out=str(Path(td2) / "e.csv"),
                      truth_out=str(Path(td2) / "t.csv"), nodes_out=None)
             gg.generate(argparse.Namespace(**p))
@@ -179,10 +183,17 @@ class GeneratorTests(unittest.TestCase):
             em, _, _ = pg.load_edges(str(Path(td2) / "e.csv"), None, None, None)
             res = am.analyze_graph(list(em.keys()), list(roles.keys()), roles)
             syb = sum(1 for r in roles.values() if r == "sybil")
+            self.assertGreater(syb, 0)
             self.assertEqual(res["scp"]["excluded_nodes"], syb)
+            self.assertEqual(res["scp"]["sybil_mode"], "oracle_excluded")
             honest = len(roles) - syb
             self.assertLessEqual(res["scp"]["validators"], honest)
             self.assertLessEqual(res["scp"]["validator_fraction"], 1.0)
+            # Non-oracle / participant mode includes sybils in SCP
+            res_all = am.analyze_graph(list(em.keys()), list(roles.keys()), roles,
+                                       scp_include_sybils=True)
+            self.assertEqual(res_all["scp"]["sybil_mode"], "participant")
+            self.assertEqual(res_all["scp"]["excluded_nodes"], 0)
             # EigenTrust still includes sybil accounts and reports capture
             self.assertIn("sybil_trust_share", res["eigentrust"])
             self.assertGreaterEqual(res["eigentrust"]["sybil_trust_share"], 0.0)
@@ -253,8 +264,13 @@ class GeneratorTests(unittest.TestCase):
             self.assertGreater(len(leaves), 0)
             self.assertTrue(all(in_deg.get(x, 0) == 0 for x in leaves))
 
-    def test_sybil_inflow_preserves_organic_out_degree(self):
+    def test_sybil_inflow_is_additive_and_preserves_honest_base(self):
         with tempfile.TemporaryDirectory() as td:
+            td_base = tempfile.mkdtemp()
+            _run_gen({"nodes": 400, "seed": 11, "sybil_frac": 0.0}, td_base)
+            base_roles = pg.load_truth_roles(str(Path(td_base) / "t.csv"))
+            base_edges, _, _ = pg.load_edges(str(Path(td_base) / "e.csv"), None, None, None)
+            base_honest = set(base_edges.keys())
             reports = []
             for inflow in (0.0, 0.2):
                 td2 = tempfile.mkdtemp()
@@ -264,19 +280,15 @@ class GeneratorTests(unittest.TestCase):
                 roles = pg.load_truth_roles(str(Path(td2) / "t.csv"))
                 syb = {i for i, r in roles.items() if r == "sybil"}
                 em, _, _ = pg.load_edges(str(Path(td2) / "e.csv"), None, None, None)
-                org_out = {}
-                inflow_edges = 0
-                for u, v in em:
-                    if u not in syb:
-                        org_out[u] = org_out.get(u, 0) + 1
-                        if v in syb:
-                            inflow_edges += 1
-                reports.append((len(em), org_out, inflow_edges))
+                honest_edges = {(u, v) for (u, v) in em if u not in syb and v not in syb}
+                inflow_edges = sum(1 for (u, v) in em if u not in syb and v in syb)
+                reports.append((inflow_edges, honest_edges))
                 shutil.rmtree(td2)
-            self.assertEqual(reports[0][0], reports[1][0])
-            self.assertEqual(reports[0][1], reports[1][1])
-            self.assertEqual(reports[0][2], 0)
-            self.assertGreater(reports[1][2], 0)
+            self.assertEqual(reports[0][0], 0)
+            self.assertGreater(reports[1][0], 0)
+            self.assertEqual(reports[0][1], base_honest)
+            self.assertEqual(reports[1][1], base_honest)
+            shutil.rmtree(td_base)
 
     def test_template_overlap_and_mode(self):
         with tempfile.TemporaryDirectory() as td:
@@ -480,6 +492,41 @@ class AnalyzerTests(unittest.TestCase):
         self.assertEqual(a["scp"]["waves"], b["scp"]["waves"])
         self.assertEqual(a["scp"]["final_yes"], b["scp"]["final_yes"])
 
+    def test_pretrust_ranking_ignores_sybil_edges(self):
+        # honest 0(a) <-> 1(b); sybils 2,3 follow honest 1 so 1 has higher raw
+        # in-degree, but non-sybil popularity is tied 1 vs 1 and id "a" wins.
+        out = [{1}, {0}, {1}, {1}]
+        inn = [{1}, {0, 2, 3}, set(), set()]
+        et = am.analyze_eigentrust(out, inn, alpha=0.15, pretrust_size=1,
+                                   sybil_nodes=[2, 3], ids=["a", "b", "s1", "s2"])
+        self.assertEqual(et["pretrust_nodes"], [0])
+
+    def test_sybil_pov_share_formula_matches_direct_pov(self):
+        with tempfile.TemporaryDirectory() as td:
+            td2 = tempfile.mkdtemp()
+            p = dict(gg.BASE_DEFAULTS)
+            p.update(gg.PRESETS["typical-social"])
+            p.update(nodes=140, seed=33, sybil_frac=0.8,
+                     sybil_strategy="clique", sybil_inflow_frac=0.25,
+                     out=str(Path(td2) / "e.csv"),
+                     truth_out=str(Path(td2) / "t.csv"), nodes_out=None)
+            gg.generate(argparse.Namespace(**p))
+            roles = pg.load_truth_roles(str(Path(td2) / "t.csv"))
+            em, _, _ = pg.load_edges(str(Path(td2) / "e.csv"), None, None, None)
+            n, outs, ins, ids, idx = am.intern_graph(list(em.keys()), list(roles.keys()))
+            syb = [idx[i] for i, r in roles.items() if r == "sybil" and i in idx]
+            sh = am.analyze_sybil_pov_shares(outs, ins, syb, 0.15)
+            honest = [i for i in range(n) if i not in set(syb)]
+            for mode, key in (("followees", "followees"), ("self", "self")):
+                for node in honest[:3]:
+                    direct = am.analyze_eigentrust_pov(outs, ins, node, 0.15, mode, syb)
+                    expected = sum(direct["scores"][u] for u in syb)
+                    self.assertAlmostEqual(sh[key]["shares"][node], expected, places=7)
+            self.assertLessEqual(sh["followees"]["catastrophic_count"], len(honest))
+            self.assertLessEqual(sh["self"]["catastrophic_count"], len(honest))
+            self.assertGreaterEqual(sh["followees"]["catastrophic_count"], 0)
+            shutil.rmtree(td2)
+
     def test_eigentrust_simple(self):
         # two nodes trust each other; pretrust top by in-degree
         out = [{1}, {0}]
@@ -560,7 +607,14 @@ process.stdin.on('end', () => {
       sybil: et.sybil_trust_share, sybil_top10: et.sybil_top10_count },
     pov: { iterations: pov.iterations, top1: pov.top1_share,
       top10: pov.top10_share, gini: pov.gini,
-      sybil: pov.sybil_trust_share }
+      sybil: pov.sybil_trust_share },
+    sybil_pov: (() => {
+      const sp = core.analyzeSybilPovShares(prof.outSets, prof.inSets, data.sybilIds, 0.15);
+      return { followees_count: sp.followees.catastrophic_count,
+        self_count: sp.self.catastrophic_count,
+        followees_mean: sp.followees.mean_honest_share,
+        self_mean: sp.self.mean_honest_share };
+    })()
   }));
 });
 """
@@ -612,6 +666,11 @@ process.stdin.on('end', () => {
             self.assertAlmostEqual(js["pov"]["top10"], py_pov["top10_share"], places=9)
             self.assertAlmostEqual(js["pov"]["gini"], py_pov["gini"], places=9)
             self.assertAlmostEqual(js["pov"]["sybil"], py_pov["sybil_trust_share"], places=9)
+            py_sp = am.analyze_sybil_pov_shares(outs, ins, syb, 0.15)
+            self.assertEqual(js["sybil_pov"]["followees_count"], py_sp["followees"]["catastrophic_count"])
+            self.assertEqual(js["sybil_pov"]["self_count"], py_sp["self"]["catastrophic_count"])
+            self.assertAlmostEqual(js["sybil_pov"]["followees_mean"], py_sp["followees"]["mean_honest_share"], places=6)
+            self.assertAlmostEqual(js["sybil_pov"]["self_mean"], py_sp["self"]["mean_honest_share"], places=6)
 
     def test_js_p1_generator_features(self):
         script = r"""

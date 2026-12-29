@@ -16,30 +16,38 @@
 
 <div class="layout">
   <aside class="sidebar">
-    <section class="panel">
-      <h2>1 · Pattern</h2>
+    <section class="panel pattern-panel">
+      <details id="pattern-details" class="pattern-details">
+        <summary>
+          <span class="pattern-summary-title">1 · Pattern</span>
+          <span id="pattern-summary-label" class="pattern-summary-label">typical-social · default</span>
+        </summary>
+        <div class="pattern-body">
+          <label class="field">
+            <span>Calibrated pattern</span>
+            <select id="preset-select"></select>
+          </label>
+          <p id="preset-note" class="hint"></p>
 
-      <label class="field">
-        <span>Calibrated pattern</span>
-        <select id="preset-select"></select>
-      </label>
-      <p id="preset-note" class="hint"></p>
+          <div id="main-knobs" class="knobs"></div>
 
-      <div class="seed-row">
-        <label class="field">
-          <span>Seed</span>
-          <input id="seed" type="number" min="1" step="1" value="42">
-        </label>
-        <button id="random-seed-btn" class="ghost small" title="New random seed">🎲</button>
-      </div>
-
-      <div id="main-knobs" class="knobs"></div>
-
-      <details class="advanced">
-        <summary>Advanced pattern knobs</summary>
-        <div id="advanced-knobs" class="knobs"></div>
+          <details class="advanced">
+            <summary>Advanced pattern knobs</summary>
+            <div id="advanced-knobs" class="knobs"></div>
+          </details>
+        </div>
       </details>
 
+      <div class="core-row">
+        <div id="core-knobs" class="knobs core-knobs"></div>
+        <div class="seed-inline">
+          <label class="field">
+            <span>Seed</span>
+            <input id="seed" type="number" min="1" step="1" value="42">
+          </label>
+          <button id="random-seed-btn" class="ghost small" title="New random seed">🎲</button>
+        </div>
+      </div>
       <button id="generate-btn" class="primary">Generate &amp; analyze</button>
       <p id="status" class="hint status"></p>
     </section>
@@ -61,7 +69,10 @@
           <input id="genesis-size" type="range" min="1" max="60" step="1" value="20">
         </div>
       </div>
-      <p class="hint">FBA model: validators survive peer-pruning; quorum set = self + followed validators; genesis = most-followed validators.</p>
+      <label class="check">
+        <input id="scp-exclude-sybils" type="checkbox" checked> Exclude sybils (oracle)
+      </label>
+      <p class="hint">FBA model: validators survive peer-pruning; quorum set = self + followed validators; genesis = most-followed validators. With sybils present, "exclude" is an oracle mode using known labels; uncheck to let sybils participate like any validator.</p>
     </section>
 
     <section class="panel" data-view-only="eigentrust">
@@ -95,12 +106,13 @@
       <h2>3 · Sybil simulation</h2>
       <div id="sybil-knobs" class="knobs"></div>
       <p class="hint">
-        Defaults simulate more sybil accounts than honest accounts (1.50 sybils per
-        honest account, clique strategy, cell size 25, 20% organic inflow).
-        Sybils gain weight only if organic trust reaches them (<b>sybil inflow</b>) or
-        they enter pre-trust; closed cliques leak back to pre-trusted peers every α
-        step. <b>Sybils are excluded from FBA/SCP</b> but fully included in EigenTrust
-        capture/convergence metrics. Changes regenerate deterministically.
+        Sybils are an independent attack overlay on top of the selected pattern
+        (default: 1.50 sybils per honest account, clique strategy, cell size 25,
+        20% organic inflow — a deliberate majority-sybil stress scenario, not an
+        empirical typical prevalence). Sybils gain weight via inflow/pre-trust;
+        closed cliques leak to pre-trusted peers each α step. They are excluded
+        from the honest pattern comparison and (by default, oracle mode) from
+        FBA/SCP, but fully included in EigenTrust capture/convergence metrics.
       </p>
     </section>
 

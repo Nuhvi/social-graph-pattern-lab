@@ -229,9 +229,15 @@ def analyze_eigentrust(out_sets, in_sets, alpha=0.15, pretrust_size=20,
         cand = [u for u in range(n) if out_sets[u] and not (sybil_set and u in sybil_set)]
         if not cand:
             cand = list(range(n))
+        # Rank pretrust by popularity among non-sybil accounts only, so sybil
+        # follows cannot promote an honest account into the pretrust set.
+        def popularity(u):
+            if sybil_set:
+                return sum(1 for v in in_sets[u] if v not in sybil_set)
+            return len(in_sets[u])
         pretrust = sorted(
             cand,
-            key=lambda u: (-len(in_sets[u]), ids[u] if ids is not None else u),
+            key=lambda u: (-popularity(u), ids[u] if ids is not None else u),
         )[: max(1, pretrust_size)]
     else:
         pretrust = list(pretrust_nodes)
@@ -270,6 +276,7 @@ def analyze_eigentrust(out_sets, in_sets, alpha=0.15, pretrust_size=20,
     out = {
         "alpha": alpha,
         "pretrust_size": len(pretrust),
+        "pretrust_nodes": list(pretrust),
         "iterations": iterations,
         "converged": delta <= tol,
         "final_delta": delta,
@@ -363,9 +370,83 @@ def analyze_eigentrust_pov(out_sets, in_sets, node, alpha=0.15,
 # combined + CLI
 # --------------------------------------------------------------------------- #
 
+def _trust_propagate(out_sets, source, alpha, tol=1e-10, max_iter=2000):
+    """Solve x = source + (1-alpha) C x (C averages over followees)."""
+    n = len(out_sets)
+    x = [float(v) for v in source]
+    one_minus = 1.0 - alpha
+    for _ in range(max_iter):
+        nx = [0.0] * n
+        delta = 0.0
+        for i in range(n):
+            outs = out_sets[i]
+            v = float(source[i])
+            if outs:
+                ssum = 0.0
+                for j in outs:
+                    ssum += x[j]
+                v += one_minus * (ssum / len(outs))
+            nx[i] = v
+            delta += abs(v - x[i])
+        x = nx
+        if delta < tol:
+            break
+    return x
+
+
+def analyze_sybil_pov_shares(out_sets, in_sets, sybil_nodes, alpha=0.15,
+                             tol=1e-10, max_iter=2000):
+    """Exact per-node sybil mass in every node's POV (followees / self modes).
+
+    Uses two reverse linear solves: a solves a = 1 + (1-alpha) C a and r solves
+    r = 1_S + (1-alpha) C r, where C averages over followees. Then
+      self-POV sybil share of node i = r_i / a_i
+      followees-POV sybil share of node i = sum_{f in followees(i)} r_f / sum a_f
+    (matching analyze_eigentrust_pov, including dangling-mass redistribution).
+    """
+    n = len(out_sets)
+    syb = set(sybil_nodes or ())
+    a = _trust_propagate(out_sets, [1.0] * n, alpha, tol, max_iter)
+    src = [1.0 if i in syb else 0.0 for i in range(n)]
+    r = _trust_propagate(out_sets, src, alpha, tol, max_iter)
+    self_shares = [r[i] / a[i] if a[i] > 0 else 0.0 for i in range(n)]
+    follow_shares = [0.0] * n
+    for i in range(n):
+        outs = out_sets[i]
+        if outs:
+            num = sum(r[j] for j in outs)
+            den = sum(a[j] for j in outs)
+            follow_shares[i] = num / den if den > 0 else 0.0
+        else:
+            follow_shares[i] = self_shares[i]
+    honest = [i for i in range(n) if i not in syb]
+    def summarize(shares):
+        vals = [shares[i] for i in honest]
+        cnt = sum(1 for v in vals if v > 0.5)
+        return {
+            "catastrophic_count": cnt,
+            "catastrophic_fraction": (cnt / len(honest)) if honest else 0.0,
+            "shares": shares,
+            "mean_honest_share": (sum(vals) / len(vals)) if vals else 0.0,
+        }
+    return {
+        "alpha": alpha,
+        "threshold": 0.5,
+        "honest_nodes": len(honest),
+        "sybil_nodes": len(syb),
+        "followees": summarize(follow_shares),
+        "self": summarize(self_shares),
+    }
+
+
+def _summary_without_shares(d):
+    return {k: v for k, v in d.items() if k not in ("shares",)}
+
+
 def analyze_graph(edge_pairs, extra_nodes=(), truth_roles=None,
                   scp_threshold="2/3", genesis_size=20,
-                  eigentrust_alpha=0.15, pretrust_size=20):
+                  eigentrust_alpha=0.15, pretrust_size=20,
+                  scp_include_sybils=False, pov_sybil=False):
     n, out_sets, in_sets, ids, idx = intern_graph(edge_pairs, extra_nodes)
     sybil = None
     if truth_roles:
@@ -373,16 +454,28 @@ def analyze_graph(edge_pairs, extra_nodes=(), truth_roles=None,
                  if role == "sybil" and ident in idx]
         if not sybil:
             sybil = None
+    scp_exclude = None if (scp_include_sybils or not sybil) else sybil
     scp = analyze_scp(out_sets, in_sets, scp_threshold, genesis_size, ids=ids,
-                      exclude_nodes=sybil)
+                      exclude_nodes=scp_exclude)
+    scp["sybil_mode"] = ("participant" if sybil and scp_include_sybils else
+                         "oracle_excluded" if sybil else "no_sybils")
     et = analyze_eigentrust(out_sets, in_sets, eigentrust_alpha, pretrust_size,
                             sybil_nodes=sybil, ids=ids)
-    return {
+    result = {
         "nodes": n,
         "edges": int(sum(len(s) for s in out_sets)),
         "scp": {k: v for k, v in scp.items() if k != "wave_of_node"},
         "eigentrust": {k: v for k, v in et.items() if k not in ("scores", "deltas")},
     }
+    if pov_sybil and sybil:
+        shares = analyze_sybil_pov_shares(
+            out_sets, in_sets, sybil, eigentrust_alpha,
+        )
+        result["sybil_pov"] = {
+            k: (_summary_without_shares(v) if isinstance(v, dict) and "shares" in v else v)
+            for k, v in shares.items()
+        }
+    return result
 
 
 def main():
@@ -400,6 +493,10 @@ def main():
     ap.add_argument("--genesis-size", type=int, default=20)
     ap.add_argument("--eigentrust-alpha", type=float, default=0.15)
     ap.add_argument("--pretrust-size", type=int, default=20)
+    ap.add_argument("--scp-include-sybils", action="store_true",
+                    help="include sybils in SCP/FBA (default: oracle-exclude them when --truth is given)")
+    ap.add_argument("--pov-sybil", action="store_true",
+                    help="compute per-node POV sybil shares and count honest catastrophic POVs")
     ap.add_argument("--json", help="write full metrics JSON")
     args = ap.parse_args()
 
@@ -421,6 +518,8 @@ def main():
         edge_pairs, extra, roles,
         scp_threshold=args.scp_threshold, genesis_size=args.genesis_size,
         eigentrust_alpha=args.eigentrust_alpha, pretrust_size=args.pretrust_size,
+        scp_include_sybils=args.scp_include_sybils,
+        pov_sybil=args.pov_sybil,
     )
     s = result["scp"]
     e = result["eigentrust"]
@@ -429,10 +528,15 @@ def main():
           f"tier1={s['tier1_size']}@wave{s['tier1_wave']} "
           f"agreed={s['final_yes']}/{s['validators']} ({s['agreed_fraction']:.1%}) "
           f"holdouts={s['holdouts']} waves={s['waves']} "
-          f"disjoint_quorum_witness={s['disjoint_quorum_witness']}")
+          f"disjoint_quorum_witness={s['disjoint_quorum_witness']} sybil_mode={s.get('sybil_mode')}")
     print(f"  EigenTrust: top1={e['top1_share']:.3f} top10={e['top10_share']:.3f} "
           f"gini={e['gini']:.3f} iters={e['iterations']} converged={e['converged']}"
           + (f" sybil_share={e['sybil_trust_share']:.3f}" if "sybil_trust_share" in e else ""))
+    sp = result.get("sybil_pov")
+    if sp:
+        print(f"  POV sybil: catastrophic honest POVs "
+              f"followees={sp['followees']['catastrophic_count']}/{sp['honest_nodes']} "
+              f"self={sp['self']['catastrophic_count']}/{sp['honest_nodes']}")
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"  json -> {args.json}")

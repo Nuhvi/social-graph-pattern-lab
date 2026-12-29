@@ -66,7 +66,7 @@ def cast_like(name, raw):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--preset", choices=["none", *gg.PRESETS.keys()], default="modern-follow")
+    ap.add_argument("--preset", choices=["none", *gg.PRESETS.keys()], default="typical-social")
     ap.add_argument("--nodes", type=int, default=1500)
     ap.add_argument("--seeds", type=int, default=10,
                     help="number of seeds per sweep cell (default 10)")
@@ -78,6 +78,8 @@ def main():
     ap.add_argument("--genesis-size", type=int, default=20)
     ap.add_argument("--eigentrust-alpha", type=float, default=0.15)
     ap.add_argument("--pretrust-size", type=int, default=20)
+    ap.add_argument("--scp-include-sybils", action="store_true",
+                    help="let sybils participate in SCP (default oracle-excludes them when truth is present)")
     ap.add_argument("--out", required=True, help="output results CSV")
     args = ap.parse_args()
 
@@ -104,7 +106,7 @@ def main():
     analysis_keys = ["scp_threshold", "genesis_size", "eigentrust_alpha", "pretrust_size"]
     metric_keys = [
         "nodes", "edges", "sybil_nodes",
-        "scp_validators", "scp_validator_fraction", "scp_validator_edges",
+        "scp_sybil_mode", "scp_excluded_nodes", "scp_validators", "scp_validator_fraction", "scp_validator_edges",
         "scp_validator_mean_out", "scp_validator_frac_out_1",
         "scp_validator_frac_out_le_2",
         "scp_quorum_found", "scp_tier1_size", "scp_tier1_wave", "scp_tier2_size",
@@ -125,7 +127,8 @@ def main():
                     params.update(gg.PRESETS[args.preset])
                 params.update(fixed)
                 params.update(combo)
-                params["nodes"] = args.nodes
+                if "nodes" not in combo and "nodes" not in fixed:
+                    params["nodes"] = args.nodes
                 params["seed"] = s
                 edges_path = td / "edges.csv"
                 truth_path = td / "truth.csv"
@@ -148,6 +151,7 @@ def main():
                     genesis_size=args.genesis_size,
                     eigentrust_alpha=args.eigentrust_alpha,
                     pretrust_size=args.pretrust_size,
+                    scp_include_sybils=args.scp_include_sybils,
                 )
                 s_ = result["scp"]
                 e = result["eigentrust"]
@@ -162,6 +166,8 @@ def main():
                     "nodes": result["nodes"],
                     "edges": result["edges"],
                     "sybil_nodes": sum(1 for r in roles.values() if r == "sybil"),
+                    "scp_sybil_mode": s_.get("sybil_mode", ""),
+                    "scp_excluded_nodes": s_.get("excluded_nodes", 0),
                     "scp_validators": s_["validators"],
                     "scp_validator_fraction": round(s_["validator_fraction"], 4),
                     "scp_validator_edges": s_["validator_edges"],
