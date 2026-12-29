@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pattern Lab — synthetic social graphs · SCP · EigenTrust</title>
+<title>EigenTrust &amp; Sybil Lab — patterned synthetic social graphs</title>
 <link rel="stylesheet" href="pattern-lab.css">
 </head>
 <body>
 <header class="topbar">
   <div class="title">
-    <h1>Pattern Lab</h1>
-    <p class="sub">Generate synthetic social graphs from measured patterns · FBA/SCP · EigenTrust &amp; sybil simulation</p>
+    <h1>EigenTrust &amp; Sybil Lab</h1>
+    <p class="sub">Simulate sybils, compare shared vs personalized EigenTrust, and measure convergence on synthetic graphs built from measured social-graph patterns</p>
   </div>
 </header>
 
@@ -95,10 +95,12 @@
       <h2>3 · Sybil simulation</h2>
       <div id="sybil-knobs" class="knobs"></div>
       <p class="hint">
-        Sybil accounts are appended to the same base graph. They gain weight only if
-        organic trust reaches them (<b>sybil inflow</b>) or they are in the pre-trust
-        set; a closed sybil clique alone leaks its mass back to pre-trusted peers at
-        every α step. Changes regenerate deterministically with the same seed.
+        Defaults simulate more sybil accounts than honest accounts (1.50 sybils per
+        honest account, clique strategy, cell size 25, 20% organic inflow).
+        Sybils gain weight only if organic trust reaches them (<b>sybil inflow</b>) or
+        they enter pre-trust; closed cliques leak back to pre-trusted peers every α
+        step. <b>Sybils are excluded from FBA/SCP</b> but fully included in EigenTrust
+        capture/convergence metrics. Changes regenerate deterministically.
       </p>
     </section>
 
@@ -109,16 +111,16 @@
         communities, core–periphery). Presets are fitted against measured datasets
         — see <code>docs/social-graph-pattern.md</code>. Target metrics come from the
         source graph; generated graphs run at your chosen scale, so scale-dependent
-        invariants drift. Toggle views above the results to switch between the FBA/SCP
-        analysis and the EigenTrust + sybil laboratory.
+        invariants drift. The workspace opens in the EigenTrust + sybil laboratory;
+        switch to the FBA/SCP tab for the separate consensus-cascade analysis.
       </p>
     </section>
   </aside>
 
   <main class="main">
     <div class="view-tabs" id="view-tabs" role="tablist" aria-label="Analysis view">
-      <button class="view-tab active" data-view="scp" role="tab" aria-selected="true">FBA / SCP</button>
-      <button class="view-tab" data-view="eigentrust" role="tab" aria-selected="false">EigenTrust &amp; Sybils</button>
+      <button class="view-tab active" data-view="eigentrust" role="tab" aria-selected="true">EigenTrust &amp; Sybils</button>
+      <button class="view-tab" data-view="scp" role="tab" aria-selected="false">FBA / SCP</button>
     </div>
 
     <section id="scp-cards" class="cards" data-view-only="scp"></section>

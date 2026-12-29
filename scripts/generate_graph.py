@@ -67,11 +67,11 @@ BASE_DEFAULTS = {
     "utility_leaf_frac": 0.0,
     "utility_hub_boost": 1.0,
     "utility_hub_out_degree": 0,
-    "sybil_frac": 0.0,
-    "sybil_strategy": "mixed",
-    "sybil_targets": 1,
-    "sybil_cell_size": 0,
-    "sybil_inflow_frac": 0.0,
+    "sybil_frac": 1.5,
+    "sybil_strategy": "clique",
+    "sybil_targets": 2,
+    "sybil_cell_size": 25,
+    "sybil_inflow_frac": 0.20,
     "age_attachment": 0.0,
     "edge_burst_frac": 0.0,
     "burst_days": 5,
@@ -88,6 +88,25 @@ BASE_DEFAULTS = {
 # docs/social-graph-pattern.md). Each preset sets the source graph's scale too;
 # override --nodes / --seed / any knob on the command line.
 PRESETS = {
+    # Cross-dataset median pattern (Epinions/FediData/Bluesky/Slashdot
+    # medians) with realistic sybil layer on by default.
+    "typical-social": {
+        "nodes": 2000,
+        "isolate_frac": 0.02,
+        "p_out_zero": 0.148,
+        "p_out_one": 0.224,
+        "out_median": 13.0,
+        "out_sigma": 1.2,
+        "in_alpha": 3.5,
+        "fitness_cap": 8.0,
+        "communities": 30,
+        "community_alpha": 0.6,
+        "homophily": 0.80,
+        "closure": 0.0,
+        "reciprocity": 0.55,
+        "mutualize_frac": 0.18,
+        "p_unfollowed": 0.13,
+    },
     # Directed "who trusts whom" graph (SNAP soc-Epinions1).
     "epinions-trust": {
         "nodes": 75879,
@@ -107,6 +126,7 @@ PRESETS = {
         "p_unfollowed": 0.27,
         "utility_hubs": 0,
         "utility_leaf_frac": 0.0,
+        "sybil_frac": 0.0,
     },
     # Symmetric "friend" graph (SNAP soc-Slashdot0902).
     "slashdot-symmetric": {
@@ -127,6 +147,7 @@ PRESETS = {
         "symmetric_frac": 0.95,
         "utility_hubs": 0,
         "utility_leaf_frac": 0.0,
+        "sybil_frac": 0.0,
     },
     # Federated Mastodon follow graph (FediData CIKM 2025).
     "fedi-mastodon": {
@@ -145,6 +166,7 @@ PRESETS = {
         "reciprocity": 0.28,
         "mutualize_frac": 0.0,
         "p_unfollowed": 0.06,
+        "sybil_frac": 0.0,
     },
     # Modern Bluesky follow graph (full degree stats + induced sample for
     # closure/community/SCP estimates; see docs).
@@ -164,9 +186,10 @@ PRESETS = {
         "reciprocity": 0.40,
         "mutualize_frac": 0.05,
         "p_unfollowed": 0.21,
+        "sybil_frac": 0.0,
     },
     # Generic moderately dense modern follow graph (generator defaults).
-    "modern-follow": {},
+    "modern-follow": {"sybil_frac": 0.0},
 }
 
 
@@ -308,8 +331,8 @@ def validate_params(p):
         raise ValueError("utility_leaf_frac must be in [0, 1]")
     if float(p["utility_hub_boost"]) < 0:
         raise ValueError("utility_hub_boost must be >= 0")
-    if not (0.0 <= float(p["sybil_frac"]) <= 1.0):
-        raise ValueError("sybil_frac must be in [0, 1]")
+    if not (0.0 <= float(p["sybil_frac"]) <= 5.0):
+        raise ValueError("sybil_frac must be in [0, 5]")
     if not (0.0 <= float(p["sybil_inflow_frac"]) <= 1.0):
         raise ValueError("sybil_inflow_frac must be in [0, 1]")
     if p.get("sybil_strategy") not in ("mixed", "clique", "star"):

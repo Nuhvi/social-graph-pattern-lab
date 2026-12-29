@@ -50,6 +50,7 @@ Fitted against external public datasets (not one platform):
 
 | Preset | Reference pattern |
 | --- | --- |
+| `typical-social` **(default)** | cross-dataset median pattern, with sybils enabled by default (1.5× honest accounts; sybils excluded from FBA/SCP, included in EigenTrust capture) |
 | `epinions-trust` | SNAP `soc-Epinions1` directed trust graph |
 | `slashdot-symmetric` | SNAP `soc-Slashdot0902` symmetric friendship graph |
 | `fedi-mastodon` | FediData Mastodon federated follow graph |
@@ -64,8 +65,10 @@ gaps and methodology are documented in `docs/social-graph-pattern.md`.
 Open [`web/pattern-lab.html`](web/pattern-lab.html) directly in a browser
 (works over `file://`).
 
-- **FBA / SCP tab:** SCP cascade metrics, wave timeline, pattern-vs-target
-  comparison, graph colored by wave/community/role.
-- **EigenTrust & Sybils tab:** global EigenTrust vs personal POV (own followees
-  as pre-trust seed or self-anchored PPR), convergence chart, sybil simulation
-  with inflow and trust-capture metrics, graph coloring by score/POV/sybil/role.
+- **EigenTrust & Sybils tab (default):** starts from `typical-social` with more
+  sybil accounts than honest accounts; shows sybil trust capture (share, honest
+  share, capture multiple, top-10 presence, majority/over/under status), global
+  EigenTrust vs personal POV (own followees or self-anchored PPR), convergence
+  chart, graph coloring by score/POV/sybil/role.
+- **FBA / SCP tab (secondary):** SCP cascade metrics, wave timeline,
+  pattern-vs-target comparison, graph colored by wave/community/role.

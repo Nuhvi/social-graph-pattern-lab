@@ -240,7 +240,7 @@ same-sign; 2,348 both-negative pairs; 2,703 mixed-sign pairs; negative edges are
 | `--utility-hubs`, `--utility-leaf-frac`, `--utility-hub-boost`, `--utility-hub-out-degree` | 0 / 0 / 1 / 0 | default-follow hub artifact |
 | `--local-closure-frac`, `--local-closure-max-degree` | 0 / 6 | low-degree triangle closure |
 | `--age-attachment` | 0 | older-account attachment bias |
-| `--sybil-frac`, `--sybil-strategy`, `--sybil-targets`, `--sybil-cell-size`, `--sybil-inflow-frac` | 0 / mixed / 1 / 0 / 0 | sybil layer |
+| `--sybil-frac`, `--sybil-strategy`, `--sybil-targets`, `--sybil-cell-size`, `--sybil-inflow-frac` | 1.5 / clique / 2 / 25 / 0.20 | sybil layer (measured presets explicitly set 0) |
 | `--negative-oneway-frac`, `--negative-mutual-pair-frac`, `--negative-mutual-mixed-frac` | 0 | signed edge generation |
 | `--timestamps`, `--span-days`, `--edge-delay-days`, `--edge-burst-frac`, `--burst-days` | off / 730 / 30 / 0 / 5 | temporal generation |
 
@@ -253,11 +253,25 @@ measured external pattern; explicit flags override any knob, including `--nodes`
 
 | Preset | Fits | Source |
 | --- | --- | --- |
+| `typical-social` **(default)** | cross-dataset median typical pattern + default sybil overlay (1.5× honest accounts, cliques, 20% inflow) | median of Epinions / Slashdot / FediData / Bluesky |
 | `epinions-trust` | directed who-trusts-whom | SNAP `soc-Epinions1` |
 | `slashdot-symmetric` | reciprocal friend graph | SNAP `soc-Slashdot0902` |
 | `fedi-mastodon` | federated Mastodon follows | FediData |
 | `bluesky-modern` | modern high-out-degree follows | Bluesky 2025 snapshot |
 | `modern-follow` | generic dense-follow defaults | **not fitted** to a dataset |
+
+`typical-social` is fitted to cross-dataset medians (out mean 17.13, out0
+16.5%, out1 22.1%, top-10 2.0%, mutual 39.6% / reciprocity 24.7%, clustering
+.245, modularity .528, validators 82.0%, sources 14.1%). Fit at N=6,000 seed 1:
+out mean 17.17, out0 16.9%, out1 21.2%, top-10 3.2%, mutual 38.7% /
+reciprocity 24.0%, clustering .244, modularity .600, validators 80.3%, sources
+14.3%, validator out=1 23.8% (target 34.0%), transitivity .084 (target .029).
+Its sybil layer is on by default: `sybil_frac=1.5` (more sybils than honest
+accounts), `sybil_strategy=clique`, `sybil_cell_size=25`,
+`sybil_inflow_frac=0.20`. Measured presets set `sybil_frac=0`; sybils are
+excluded from SCP/FBA (and from pattern comparison) but included in EigenTrust,
+where the UI reports sybil trust share vs honest trust, capture multiple,
+majority/over/under-represented status and selected-POV capture.
 
 Fit snapshots (single seed; scale noted; approximate regime points, not clones):
 
@@ -342,18 +356,21 @@ a single failing 2/3 run as a graph artifact.
   vector.
 - Both regimes contract asymptotically at `(1−α)` per power iteration; their
   transient differs (lab plots L1 delta per iteration).
-- **Sybil simulation:** sybils need inflow (`sybil_inflow_frac`, organic accounts
-  redirecting one follow to a sybil) or pre-trust membership to gain weight. A
-  closed sybil clique alone gets zero stationary trust (α leaks to pre-trust);
-  with inflow it amplifies mass by roughly `(1−α)/α`. Lab reports sybil trust
-  share, capture multiple vs population share, top-10 presence and selected-POV
-  sybil share.
+- **Sybil simulation:** defaults have **1.5 sybils per honest account** (60% of
+  accounts), clique strategy with cell size 25, targets 2, inflow 20%. Sybils
+  need inflow (`sybil_inflow_frac`, organic accounts redirecting one follow to
+  a sybil) or pre-trust membership to gain weight; a closed sybil clique alone
+  gets zero stationary trust (α leaks to pre-trust), with inflow it amplifies
+  mass by roughly `(1−α)/α`. **Sybils are excluded from SCP/FBA** (and from
+  pattern comparison in the UI); EigenTrust includes them and reports sybil
+  trust share vs honest share, capture multiple vs account share, top-10
+  presence, majority/over/under-represented status, and selected-POV share.
 
 ---
 
 ## 8. Verification and tools
 
-- `python3 scripts/test_pattern.py`: **30 tests** covering profiler analytics
+- `python3 scripts/test_pattern.py`: **32 tests** covering profiler analytics
   (Gini, discrete tail tie handling, clustering, modularity, spectral gap,
   active communities, self loops, signed profile, overlap invariants), generator
   side-effect fixes (falls/lives, mutualize/out-degree preservation, sybil

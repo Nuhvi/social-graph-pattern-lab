@@ -87,10 +87,21 @@ def _need(d, frac: Fraction):
     return max(0, min(d, total - 1))
 
 
-def analyze_scp(out_sets, in_sets, threshold="2/3", genesis_size=20, ids=None):
-    n = len(out_sets)
+def analyze_scp(out_sets, in_sets, threshold="2/3", genesis_size=20, ids=None, exclude_nodes=None):
+    n_all = len(out_sets)
+    excluded = set(exclude_nodes or ())
     frac = Fraction(threshold) if not isinstance(threshold, Fraction) else threshold
-
+    if excluded:
+        # Exclude sybil/foreign nodes and every edge incident to them from SCP.
+        out_l = [[v for v in out_sets[u] if v not in excluded] if u not in excluded else []
+                 for u in range(n_all)]
+        in_l = [[u for u in in_sets[v] if u not in excluded] if v not in excluded else []
+                for v in range(n_all)]
+        # use lightweight sets wrapper via lists -> keep membership O(n) by wrapping
+        out_sets = [set(x) for x in out_l]
+        in_sets = [set(x) for x in in_l]
+    n_honest = n_all - sum(1 for u in excluded if 0 <= u < n_all)
+    n = n_all
     # peer-pruning: keep accounts following at least one remaining account
     out_rem = [len(s) for s in out_sets]
     alive = bytearray([1]) * n
@@ -177,7 +188,8 @@ def analyze_scp(out_sets, in_sets, threshold="2/3", genesis_size=20, ids=None):
         "threshold": str(frac),
         "genesis_size": len(genesis),
         "validators": nv,
-        "validator_fraction": nv / n if n else 0.0,
+        "validator_fraction": nv / n_honest if n_honest else 0.0,
+        "excluded_nodes": n_all - n_honest,
         "validator_edges": validator_edges,
         "validator_mean_out": (validator_edges / nv) if nv else 0.0,
         "validator_frac_out_1": (
@@ -355,13 +367,14 @@ def analyze_graph(edge_pairs, extra_nodes=(), truth_roles=None,
                   scp_threshold="2/3", genesis_size=20,
                   eigentrust_alpha=0.15, pretrust_size=20):
     n, out_sets, in_sets, ids, idx = intern_graph(edge_pairs, extra_nodes)
-    scp = analyze_scp(out_sets, in_sets, scp_threshold, genesis_size, ids=ids)
     sybil = None
     if truth_roles:
         sybil = [idx[ident] for ident, role in truth_roles.items()
                  if role == "sybil" and ident in idx]
         if not sybil:
             sybil = None
+    scp = analyze_scp(out_sets, in_sets, scp_threshold, genesis_size, ids=ids,
+                      exclude_nodes=sybil)
     et = analyze_eigentrust(out_sets, in_sets, eigentrust_alpha, pretrust_size,
                             sybil_nodes=sybil, ids=ids)
     return {

@@ -8,6 +8,7 @@
   const $ = (id) => document.getElementById(id);
 
   const PRESET_UI_NODES = {
+    "typical-social": 800,
     "epinions-trust": 1200,
     "slashdot-symmetric": 1200,
     "fedi-mastodon": 1200,
@@ -55,9 +56,9 @@
     ["age_attachment", "Age attachment exponent", 0, 3, 0.1],
   ];
   const SYBIL_RANGE_KNOBS = [
-    ["sybil_frac", "Sybil fraction (extra accounts)", 0, 0.2, 0.005],
-    ["sybil_inflow_frac", "Organic accounts following a sybil", 0, 0.5, 0.01],
-    ["sybil_targets", "Sybil target hubs", 1, 20, 1],
+    ["sybil_frac", "Sybils per honest account", 0, 3, 0.05],
+    ["sybil_inflow_frac", "Organic accounts redirected to sybil", 0, 0.5, 0.01],
+    ["sybil_targets", "Sybil target hubs", 1, 10, 1],
     ["sybil_cell_size", "Sybil clique cell size (0 = all)", 0, 200, 1],
   ];
 
@@ -107,8 +108,8 @@
 
   const knobInputs = {};
   const state = {
-    preset: "epinions-trust",
-    view: "scp",
+    preset: "typical-social",
+    view: "eigentrust",
     graph: null, profile: null, scp: null, et: null,
     selected: null,
     colorModeScp: "scp", colorModeEt: "eigentrust", colorMode: "scp",
@@ -223,8 +224,10 @@
     const target = core.TARGETS[preset];
     const note = $("preset-note");
     if (target) {
+      const scaleNote = target.nodes > 0
+        ? " (target scale " + target.nodes.toLocaleString() + ")" : "";
       note.innerHTML = "Fitted against <b>" + target.label + "</b>. Preview scale N=" +
-        params.nodes.toLocaleString() + " (target scale " + target.nodes.toLocaleString() + ").";
+        params.nodes.toLocaleString() + scaleNote + ".";
     } else {
       note.innerHTML = "Generic dense-follow defaults — tune knobs or pick a measured preset for a target profile.";
     }
@@ -248,11 +251,30 @@
   // -------------------------------------------------------------- analysis --
   function runAlgorithms() {
     const s = readAlgoSettings();
-    state.scp = core.analyzeScp(state.profile.outSets, state.profile.inSets,
-      s.scp_threshold, s.genesis_size, state.graph.ids);
+    const hp = state.honestProfile || state.profile;
+    state.scp = core.analyzeScp(hp.outSets, hp.inSets,
+      s.scp_threshold, s.genesis_size, state.graph.ids, state.graph.sybilIds);
     state.et = core.analyzeEigenTrust(state.profile.outSets, state.profile.inSets,
       s.eigentrust_alpha, s.pretrust_size, state.graph.sybilIds,
       1e-10, 500, state.graph.ids);
+  }
+
+  function honestSubgraphProfile(graph, fullProfile) {
+    const sids = graph.sybilIds || [];
+    if (!sids.length) return fullProfile;
+    // Build the honest-only graph (excluding sybils everywhere) for SCP + pattern cards.
+    const remap = new Map();
+    const ids = [], comm = [], roles = [];
+    for (let i = 0; i < graph.n; i++) {
+      if (graph.roles[i] === "sybil") continue;
+      remap.set(i, ids.length);
+      ids.push(graph.ids[i]); comm.push(graph.comm[i]); roles.push(graph.roles[i]);
+    }
+    const edges = [];
+    for (const [u, v] of graph.edges) {
+      if (remap.has(u) && remap.has(v)) edges.push([remap.get(u), remap.get(v)]);
+    }
+    return core.computeProfile({ n: ids.length, ids, edges, comm, roles });
   }
 
   function generateAndAnalyze() {
@@ -266,7 +288,9 @@
         const params = readParams();
         const graph = core.generateGraph(params);
         const profile = core.computeProfile(graph);
-        state.graph = graph; state.profile = profile; state.selected = null;
+        state.graph = graph; state.profile = profile;
+        state.honestProfile = honestSubgraphProfile(graph, profile);
+        state.selected = null;
         state.povNode = null; state.pov = null; state.povSample = null; state.povSampleKey = null;
         state.povCache.clear();
         runAlgorithms();
@@ -424,7 +448,8 @@
   }
 
   function renderScpCards() {
-    const p = state.profile, s = state.scp, g = state.graph;
+    const p = state.honestProfile || state.profile, s = state.scp, g = state.graph;
+    const sybils = (g.sybilIds || []).length;
     const quorumBadge = s.quorum_found
       ? `<span class="badge good">Tier-1 quorum · ${num(s.tier1_size)} @ wave ${s.tier1_wave}</span>`
       : `<span class="badge bad">no Tier-1 quorum</span>`;
@@ -433,7 +458,7 @@
       : `<span class="badge good">no disjoint witness</span>`;
     $("scp-cards").innerHTML = `
       <div class="card">
-        <h3>FBA / SCP <span class="badge">f = ${s.threshold}</span></h3>
+        <h3>FBA / SCP <span class="badge">f = ${s.threshold}</span>${sybils ? ` <span class="badge warn">sybils excluded (${num(sybils)})</span>` : ""}</h3>
         <div class="big">${pct(s.agreed_fraction)} <small>of validators agree</small></div>
         <div class="subline">${quorumBadge} ${disjointBadge}</div>
         <div class="metrics">
@@ -447,8 +472,8 @@
       </div>
       <div class="card">
         <h3>Generated graph <span class="badge">${state.preset}</span></h3>
-        <div class="big">${num(g.n)} <small>accounts · ${num(g.edges.length)} edges</small></div>
-        <div class="subline">Mean out-degree ${p.out_mean.toFixed(2)} · reciprocity ${pct(p.reciprocity)}</div>
+        <div class="big">${num(p.n)} <small>honest accounts${sybils ? ` + ${num(sybils)} sybils` : ""} · ${num(p.edges)} honest edges</small></div>
+        <div class="subline">Honest pattern · mean out ${p.out_mean.toFixed(2)} · reciprocity ${pct(p.reciprocity)}</div>
         <div class="metrics">
           <div><span>Isolates / sinks / sources</span><b>${pct(p.isolate_frac)} / ${pct(p.sink_frac)} / ${pct(p.source_frac)}</b></div>
           <div><span>Mutual edges</span><b>${pct(p.mutual_frac)}</b></div>
@@ -472,7 +497,7 @@
     let rows = "";
     for (const row of COMPARE_ROWS) {
       const tv = target[row.key];
-      const gv = row.get(state.profile, state.scp);
+      const gv = row.get(state.honestProfile || state.profile, state.scp);
       const ts = tv == null ? "—" : row.fmt(tv);
       const gs = gv == null ? "—" : row.fmt(gv);
       let delta = "—", cls = "na";
@@ -486,7 +511,11 @@
       rows += `<tr><td class="metric">${row.label}</td><td>${ts}</td><td>${gs}</td><td class="delta ${cls}">${delta}</td></tr>`;
     }
     wrap.innerHTML = `<table class="compare"><thead><tr><th>Invariant</th><th>Target</th><th>Generated</th><th>Δ</th></tr></thead><tbody>${rows}</tbody></table>`;
-    note.innerHTML = `Target: <b>${target.label}</b>. Generated: N=${state.graph.n.toLocaleString()}, E=${state.graph.edges.length.toLocaleString()}. Scale-dependent rows naturally differ when preview N ≠ target N.`;
+    const compP = state.honestProfile || state.profile;
+    const sybils = (state.graph.sybilIds || []).length;
+    note.innerHTML = `Target: <b>${target.label}</b>. Generated honest subgraph: N=${compP.n.toLocaleString()}, E=${compP.edges.toLocaleString()}` +
+      (sybils ? ` (${num(sybils)} sybils excluded from pattern comparison) ` : "") +
+      `. Scale-dependent rows naturally differ when preview N ≠ target N.`;
   }
 
   function renderScpDetail() {
@@ -505,7 +534,8 @@
       <div class="waves-line"><b>Cascade:</b> ${wavesLine}</div>
       <div>${s.disjoint_quorum_witness
         ? "Quorum intersection fails: the holdouts form a closed quorum disjoint from the Tier-1 quorum."
-        : "No disjoint-quorum witness at this threshold."}</div>`;
+        : "No disjoint-quorum witness at this threshold."}</div>
+      ${(state.graph.sybilIds || []).length ? `<div><b>Sybils excluded:</b> ${num(state.graph.sybilIds.length)} sybil accounts (and incident edges) are removed before SCP/FBA analysis.</div>` : ""}`;
   }
 
   function renderWaveTimeline() {
@@ -542,15 +572,18 @@
           ${kv("In top-10", "0")}
         </div>`;
     } else {
+      const boldCls = stats.share > 0.5 ? "bad" : stats.capture > 1 ? "warn" : "";
+      const status = stats.share > 0.5 ? "MAJORITY" : stats.capture > 1 ? "over-represented" : "under-represented";
       sybilCard = `
-        <h3>Sybil simulation <span class="badge ${stats.capture > 1 ? "bad" : "warn"}">${stats.count} sybils</span></h3>
-        <div class="big">${pct(stats.share)} <small>of global trust mass</small></div>
-        <div class="subline">Capture ×${stats.capture.toFixed(2)} vs account share ${pct(stats.popShare)}</div>
+        <h3>Sybil simulation <span class="badge ${boldCls}">${stats.count} sybils · ${pct(stats.popShare)} of accounts</span></h3>
+        <div class="big">${pct(stats.share)} <small>global trust captured · ${status}</small></div>
+        <div class="subline">Honest accounts hold ${pct(1 - stats.share)} · capture ×${stats.capture.toFixed(2)} vs account share</div>
         <div class="metrics">
+          ${kv("Sybil / honest accounts", `${num(stats.count)} / ${num(g.n - stats.count)}`)}
+          ${kv("Sybils in top-10", `${stats.top10Count} · ${pct(stats.top10Share)}`)}
           ${kv("Organic followers", `${num(stats.victims)} · ${pct(stats.victimShare)}`)}
           ${kv("Inflow edges", `${pct(stats.edgeShare)} of edges`)}
-          ${kv("Sybils in top-10", `${stats.top10Count} · ${pct(stats.top10Share)}`)}
-          ${kv("Sybil trust · selected POV", povStats ? pct(povStats.share) : "—")}
+          ${kv("Selected POV sybil share", povStats ? pct(povStats.share) : "—")}
         </div>`;
     }
     $("et-cards").innerHTML = `
@@ -664,27 +697,34 @@
     const g = state.graph;
     const stats = sybilStats(state.et.scores);
     if (!stats.count) {
-      $("sybil-detail").innerHTML = `<div>No sybil accounts. Increase <b>Sybil fraction</b> in the sidebar to append sybil cliques and test capture. Set <b>Organic accounts following a sybil</b> &gt; 0 to give sybils an inflow channel.</div>`;
+      $("sybil-detail").innerHTML = `<div>No sybil accounts. Increase <b>Sybils per honest account</b> in the sidebar to append sybil cliques and test capture. Set <b>Organic accounts redirected to sybil</b> &gt; 0 to give sybils an inflow channel.</div>`;
       return;
     }
     const povStats = state.pov ? sybilStats(state.pov.scores) : null;
     const params = g.params;
     const kv = (label, val) => `<div><span>${label}</span><b>${val}</b></div>`;
+    const status = stats.share > 0.5 ? "Sybils hold a MAJORITY of global trust" :
+      stats.capture > 1 ? "Sybils are over-represented vs their account share" :
+      "Sybils are under-represented vs their account share";
     $("sybil-detail").innerHTML = `
       <div class="kv">
         ${kv("Sybil accounts", `${stats.count} · ${pct(stats.popShare)}`)}
+        ${kv("Honest accounts", `${num(g.n - stats.count)} · ${pct(1 - stats.popShare)}`)}
+        ${kv("Sybil global trust", `${pct(stats.share)} (×${stats.capture.toFixed(2)})`)}
+        ${kv("Honest global trust", pct(1 - stats.share))}
         ${kv("Organic followers", `${stats.victims} · ${pct(stats.victimShare)}`)}
         ${kv("Inflow edges", `${stats.inflowEdges} · ${pct(stats.edgeShare)}`)}
-        ${kv("Global trust share", `${pct(stats.share)} (×${stats.capture.toFixed(2)})`)}
         ${kv("Sybils in top-10", `${stats.top10Count} · ${pct(stats.top10Share)}`)}
-        ${kv("POV trust share", povStats ? `${pct(povStats.share)} (×${povStats.capture.toFixed(2)})` : "—")}
+        ${kv("Selected POV sybil share", povStats ? `${pct(povStats.share)} (×${povStats.capture.toFixed(2)})` : "—")}
       </div>
-      <div>Strategy <b>${params.sybil_strategy}</b> · targets ${params.sybil_targets} · cell size ${params.sybil_cell_size || "all"} · sybil fraction ${pct(params.sybil_frac)}. A closed sybil clique gets no trust without inflow: its mass leaks to pre-trusted peers at each α step (factor ≈ (1−α)/α amplification of whatever trust reaches it).</div>`;
+      <div><b>${status}.</b> Sybils are excluded from FBA/SCP analysis; this capture is measured in EigenTrust (global + selected POV).</div>
+      <div>Strategy <b>${params.sybil_strategy}</b> · targets ${params.sybil_targets} · cell size ${params.sybil_cell_size || "all"} · ${Number(params.sybil_frac).toFixed(2)} sybils per honest account · inflow ${pct(params.sybil_inflow_frac)}. Closed cliques need inflow: mass leaks to pre-trusted peers at each α step (≈(1−α)/α amplification of whatever trust reaches them).</div>`;
   }
 
   // ----------------------------------------------------------------- graph --
   function colorForNode(d, mode) {
     if (mode === "scp") {
+      if (d.role === "sybil") return "#f72585";
       if (!d.validatorAlive) return "#334155";
       if (d.wave === 0) return "#ffd166";
       if (d.wave > 0) {
@@ -728,7 +768,8 @@
         <span class="item"><i class="dot" style="background:#ffd166"></i>genesis seed</span>
         <span class="item"><i class="dot" style="background:#4cc9f0"></i>agreed in waves (blue → teal)</span>
         <span class="item"><i class="dot" style="background:#ff5d73"></i>validator holdout</span>
-        <span class="item"><i class="dot" style="background:#334155"></i>non-validator / pruned</span>`;
+        <span class="item"><i class="dot" style="background:#334155"></i>non-validator / pruned</span>
+        <span class="item"><i class="dot" style="background:#f72585"></i>sybil (excluded from SCP)</span>`;
     } else if (mode === "eigentrust") {
       legend.innerHTML = `<span class="item">Global EigenTrust score</span><span class="gradient"></span><span class="item">low → high</span>`;
     } else if (mode === "pov") {
@@ -770,7 +811,8 @@
     const tip = $("tooltip");
     const parts = [];
     if (state.view === "scp") {
-      const waveText = d.wave === 0 ? "seed (wave 0)"
+      const waveText = d.role === "sybil" ? "excluded (sybil)"
+        : d.wave === 0 ? "seed (wave 0)"
         : d.wave > 0 ? "wave " + d.wave
         : d.validatorAlive ? "holdout" : "non-validator";
       parts.push(`SCP: ${waveText}`);
@@ -794,7 +836,8 @@
     state.selected = d.i;
     if (state.viz) state.viz.nodeSel.classed("selected", n => n.i === d.i);
     const s = state.scp, p = state.profile, g = state.graph;
-    const waveText = d.wave === 0 ? "genesis seed (wave 0)"
+    const waveText = d.role === "sybil" ? "excluded — sybil account (not in FBA/SCP analysis)"
+      : d.wave === 0 ? "genesis seed (wave 0)"
       : d.wave > 0 ? `agreed in wave ${d.wave}`
       : d.validatorAlive ? "validator holdout" : "not a validator (peer-pruned)";
     const det = $("node-detail");
@@ -859,7 +902,8 @@
       nodes.push({
         i, id: graph.ids[i], role: graph.roles[i], comm: graph.comm[i],
         inDeg: profile.inDeg[i], outDeg: profile.outDeg[i],
-        wave: scp.waveByNode[i], validatorAlive: !!scp.validatorAlive[i],
+        wave: i < scp.waveByNode.length ? scp.waveByNode[i] : -1,
+        validatorAlive: i < scp.validatorAlive.length ? !!scp.validatorAlive[i] : false,
         etScore: et.scores[i],
       });
     }
@@ -972,7 +1016,7 @@
     buildPresetSelect();
     buildKnobs();
     bindEvents();
-    state.view = "scp";
+    state.view = "eigentrust";
     applyViewVisibility();
     populateColorSelect();
     applyPreset(state.preset);

@@ -48,15 +48,33 @@
     utility_leaf_frac: 0.0,
     utility_hub_boost: 1.0,
     utility_hub_out_degree: 0,
-    sybil_frac: 0.0,
-    sybil_strategy: "mixed",
-    sybil_targets: 1,
-    sybil_cell_size: 0,
-    sybil_inflow_frac: 0.0,
+    sybil_frac: 1.5,
+    sybil_strategy: "clique",
+    sybil_targets: 2,
+    sybil_cell_size: 25,
+    sybil_inflow_frac: 0.20,
   };
 
   // Parameter presets calibrated against measured datasets (see docs/social-graph-pattern.md).
   const PRESETS = {
+    "typical-social": {
+      label: "Typical social + sybils (cross-dataset median)",
+      nodes: 2000,
+      isolate_frac: 0.02,
+      p_out_zero: 0.148,
+      p_out_one: 0.224,
+      out_median: 13.0,
+      out_sigma: 1.2,
+      in_alpha: 3.5,
+      fitness_cap: 8.0,
+      communities: 30,
+      community_alpha: 0.6,
+      homophily: 0.80,
+      closure: 0.0,
+      reciprocity: 0.55,
+      mutualize_frac: 0.18,
+      p_unfollowed: 0.13,
+    },
     "epinions-trust": {
       label: "Epinions (directed trust)",
       nodes: 75879,
@@ -77,6 +95,7 @@
       utility_leaf_frac: 0.0,
       utility_hub_boost: 1.0,
       p_unfollowed: 0.27,
+      sybil_frac: 0.0,
     },
     "slashdot-symmetric": {
       label: "Slashdot (symmetric friend)",
@@ -98,6 +117,7 @@
       utility_leaf_frac: 0.0,
       utility_hub_boost: 1.0,
       symmetric_frac: 0.95,
+      sybil_frac: 0.0,
     },
     "fedi-mastodon": {
       label: "FediData Mastodon (federated)",
@@ -119,6 +139,7 @@
       utility_hubs: 0,
       utility_leaf_frac: 0.0,
       utility_hub_boost: 1.0,
+      sybil_frac: 0.0,
     },
     "bluesky-modern": {
       label: "Bluesky modern follow (2025 snapshot)",
@@ -140,6 +161,7 @@
       utility_leaf_frac: 0.0,
       utility_hub_boost: 1.0,
       p_unfollowed: 0.21,
+      sybil_frac: 0.0,
     },
     "modern-follow": {
       label: "Modern dense follow (generic)",
@@ -160,11 +182,24 @@
       utility_hubs: 0,
       utility_leaf_frac: 0.0,
       utility_hub_boost: 1.0,
+      sybil_frac: 0.0,
     },
   };
 
   // Measured reference profiles (scripts/profile_graph.py) for the presets.
   const TARGETS = {
+    "typical-social": {
+      label: "Cross-dataset median (Epinions · Slashdot · FediData · Bluesky)",
+      nodes: 0, edges: 0,
+      out_mean: 17.13, out_median: 2.5, out_p90: 41.5, out_frac_zero: 0.165,
+      out_frac_one: 0.221, out_gini: 0.787, in_gini: 0.815,
+      in_top1: 0.0042, in_top10: 0.0199, in_alpha: 2.53,
+      isolate_frac: 0.0, sink_frac: 0.165, source_frac: 0.141,
+      mutual_frac: 0.396, reciprocity: 0.247, giant_frac: 0.985,
+      scc_frac: 0.512, transitivity: 0.029, clustering: 0.245,
+      assortativity: -0.067, modularity: 0.528,
+      validators_frac: 0.820, validator_out1: 0.340,
+    },
     "epinions-trust": {
       label: "SNAP soc-Epinions1 (75,879 nodes, 508,837 edges)",
       nodes: 75879, edges: 508837,
@@ -323,6 +358,10 @@
       throw new Error("closure + reciprocity must be <= 1");
     }
     if (params.in_alpha <= 1.0) throw new Error("in_alpha must be > 1");
+    if (params.sybil_frac < 0 || params.sybil_frac > 5)
+      throw new Error("sybil_frac must be in [0, 5]");
+    if (params.sybil_inflow_frac < 0 || params.sybil_inflow_frac > 1)
+      throw new Error("sybil_inflow_frac must be in [0, 1]");
     if (params.out_mode_degree < 0 || params.out_mode_frac < 0 || params.out_mode_frac > 1)
       throw new Error("bad out_mode_degree/out_mode_frac");
     if (params.pa_prior < 0 || params.pa_exponent <= 0)
@@ -1284,8 +1323,20 @@
   }
 
   // ------------------------------------------------------------------ SCP --
-  function analyzeScp(outSets, inSets, thresholdStr = "2/3", genesisSize = 20, ids = null) {
+  function analyzeScp(outSets, inSets, thresholdStr = "2/3", genesisSize = 20,
+                      ids = null, excludeNodes = null) {
     const n = outSets.length;
+    let nHonest = n;
+    if (excludeNodes && excludeNodes.length) {
+      const excluded = new Set(excludeNodes);
+      let inRange = 0;
+      for (const u of excluded) if (u >= 0 && u < n) inRange++;
+      nHonest = n - inRange;
+      outSets = outSets.map((s, u) => excluded.has(u) ? new Set() :
+        new Set(Array.from(s).filter(v => !excluded.has(v))));
+      inSets = inSets.map((s, v) => excluded.has(v) ? new Set() :
+        new Set(Array.from(s).filter(u => !excluded.has(u))));
+    }
     const parts = String(thresholdStr).split("/");
     const num = parts.length === 2 ? parseInt(parts[0], 10) : Math.round(parseFloat(parts[0]) * 10000);
     const den = parts.length === 2 ? parseInt(parts[1], 10) : 10000;
@@ -1400,7 +1451,8 @@
       threshold: thresholdStr,
       genesis_size: genesis.length,
       validators: nv,
-      validator_fraction: n ? nv / n : 0,
+      validator_fraction: nHonest ? nv / nHonest : 0,
+      excluded_nodes: n - nHonest,
       validator_edges: validatorEdges,
       validator_mean_out: nv ? validatorEdges / nv : 0,
       validator_frac_out_1: nv ? out1 / nv : 0,
@@ -1581,7 +1633,7 @@
     const alpha = opts.eigentrust_alpha != null ? opts.eigentrust_alpha : 0.15;
     const pretrustSize = opts.pretrust_size != null ? opts.pretrust_size : 20;
     const profile = computeProfile(graph);
-    const scp = analyzeScp(profile.outSets, profile.inSets, th, genesisSize, graph.ids);
+    const scp = analyzeScp(profile.outSets, profile.inSets, th, genesisSize, graph.ids, graph.sybilIds);
     const et = analyzeEigenTrust(profile.outSets, profile.inSets, alpha, pretrustSize,
       graph.sybilIds, 1e-10, 500, graph.ids);
     return { profile, scp, eigentrust: et, graph };

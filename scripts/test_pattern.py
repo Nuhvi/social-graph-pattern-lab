@@ -31,6 +31,8 @@ NODE = shutil.which("node")
 def _run_gen(params, td):
     p = dict(gg.BASE_DEFAULTS)
     p.update(params)
+    if "sybil_frac" not in params:
+        p["sybil_frac"] = 0.0
     if not p.get("out"):
         p["out"] = str(Path(td) / "e.csv")
     if not p.get("truth_out"):
@@ -148,6 +150,44 @@ class ProfilerTests(unittest.TestCase):
 
 
 class GeneratorTests(unittest.TestCase):
+    def test_default_preset_and_sybil_majority(self):
+        self.assertGreater(gg.BASE_DEFAULTS["sybil_frac"], 1.0)
+        self.assertIn("typical-social", gg.PRESETS)
+        with tempfile.TemporaryDirectory() as td:
+            td2 = tempfile.mkdtemp()
+            p = dict(gg.BASE_DEFAULTS)
+            p.update(gg.PRESETS["typical-social"])
+            p.update(nodes=100, seed=3, out=str(Path(td2) / "e.csv"),
+                     truth_out=str(Path(td2) / "t.csv"), nodes_out=None)
+            gg.validate_params(p)
+            gg.generate(argparse.Namespace(**p))
+            roles = pg.load_truth_roles(str(Path(td2) / "t.csv"))
+            syb = sum(1 for r in roles.values() if r == "sybil")
+            honest = sum(1 for r in roles.values() if r != "sybil")
+            self.assertGreater(syb, honest)
+            shutil.rmtree(td2)
+
+    def test_scp_excludes_sybils(self):
+        with tempfile.TemporaryDirectory() as td:
+            td2 = tempfile.mkdtemp()
+            p = dict(gg.BASE_DEFAULTS)
+            p.update(gg.PRESETS["typical-social"])
+            p.update(nodes=160, seed=4, out=str(Path(td2) / "e.csv"),
+                     truth_out=str(Path(td2) / "t.csv"), nodes_out=None)
+            gg.generate(argparse.Namespace(**p))
+            roles = pg.load_truth_roles(str(Path(td2) / "t.csv"))
+            em, _, _ = pg.load_edges(str(Path(td2) / "e.csv"), None, None, None)
+            res = am.analyze_graph(list(em.keys()), list(roles.keys()), roles)
+            syb = sum(1 for r in roles.values() if r == "sybil")
+            self.assertEqual(res["scp"]["excluded_nodes"], syb)
+            honest = len(roles) - syb
+            self.assertLessEqual(res["scp"]["validators"], honest)
+            self.assertLessEqual(res["scp"]["validator_fraction"], 1.0)
+            # EigenTrust still includes sybil accounts and reports capture
+            self.assertIn("sybil_trust_share", res["eigentrust"])
+            self.assertGreaterEqual(res["eigentrust"]["sybil_trust_share"], 0.0)
+            shutil.rmtree(td2)
+
     def test_all_presets_generate(self):
         with tempfile.TemporaryDirectory() as td:
             for name in gg.PRESETS:
@@ -481,7 +521,7 @@ class ParityTests(unittest.TestCase):
             edge_pairs = list(em.keys())
             n, outs, ins, ids, idx = am.intern_graph(edge_pairs, nodes)
             syb = [idx[i] for i, r in roles.items() if r == "sybil" and i in idx]
-            py_scp = am.analyze_scp(outs, ins, "2/3", 20, ids=ids)
+            py_scp = am.analyze_scp(outs, ins, "2/3", 20, ids=ids, exclude_nodes=syb)
             py_et = am.analyze_eigentrust(outs, ins, 0.15, 20, sybil_nodes=syb, ids=ids)
             pov_node = py_et["top_nodes"][0]
             py_pov = am.analyze_eigentrust_pov(outs, ins, pov_node, 0.15, "followees", syb)
@@ -500,7 +540,7 @@ process.stdin.on('end', () => {
   const data = JSON.parse(raw);
   const graph = { n: data.n, ids: data.ids, edges: data.edges };
   const prof = core.computeProfile(graph);
-  const scp = core.analyzeScp(prof.outSets, prof.inSets, '2/3', 20, data.ids);
+  const scp = core.analyzeScp(prof.outSets, prof.inSets, '2/3', 20, data.ids, data.sybilIds);
   const et = core.analyzeEigenTrust(prof.outSets, prof.inSets, 0.15, 20, data.sybilIds, 1e-10, 500, data.ids);
   const pov = core.analyzeEigenTrustPOV(prof.outSets, prof.inSets, et.top_nodes[0], 0.15, 'followees', data.sybilIds);
   console.log(JSON.stringify({
@@ -578,7 +618,7 @@ process.stdin.on('end', () => {
 const core = require('./web/pattern-core.js');
 const base = Object.assign({}, core.BASE_DEFAULTS, {
   nodes: 500, seed: 9, isolate_frac: 0.3, p_out_zero: 0.1, p_out_one: 0.1,
-  out_median: 8, communities: 5, closure: 0.2, reciprocity: 0.5
+  out_median: 8, communities: 5, closure: 0.2, reciprocity: 0.5, sybil_frac: 0
 });
 const g0 = core.generateGraph(base);
 const p0 = core.computeProfile(g0);
@@ -612,7 +652,7 @@ const core = require('./web/pattern-core.js');
 const base = Object.assign({}, core.BASE_DEFAULTS, {
   nodes: 400, seed: 22, isolate_frac: 0.0, p_out_zero: 0.15,
   p_out_one: 0.25, out_median: 6, communities: 10, homophily: 0.5,
-  closure: 0.02, reciprocity: 0.4
+  closure: 0.02, reciprocity: 0.4, sybil_frac: 0
 });
 const p0 = core.computeProfile(core.generateGraph(base));
 const p1 = core.computeProfile(core.generateGraph(Object.assign({}, base, {local_closure_frac: 1.0})));
