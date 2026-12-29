@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pattern Lab — synthetic social graphs · SCP · EigenTrust</title>
+<link rel="stylesheet" href="pattern-lab.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="title">
+    <h1>Pattern Lab</h1>
+    <p class="sub">Generate synthetic social graphs from measured patterns · FBA/SCP · EigenTrust &amp; sybil simulation</p>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <section class="panel">
+      <h2>1 · Pattern</h2>
+
+      <label class="field">
+        <span>Calibrated pattern</span>
+        <select id="preset-select"></select>
+      </label>
+      <p id="preset-note" class="hint"></p>
+
+      <div class="seed-row">
+        <label class="field">
+          <span>Seed</span>
+          <input id="seed" type="number" min="1" step="1" value="42">
+        </label>
+        <button id="random-seed-btn" class="ghost small" title="New random seed">🎲</button>
+      </div>
+
+      <div id="main-knobs" class="knobs"></div>
+
+      <details class="advanced">
+        <summary>Advanced pattern knobs</summary>
+        <div id="advanced-knobs" class="knobs"></div>
+      </details>
+
+      <button id="generate-btn" class="primary">Generate &amp; analyze</button>
+      <p id="status" class="hint status"></p>
+    </section>
+
+    <section class="panel" data-view-only="scp">
+      <h2>2 · FBA / SCP settings</h2>
+      <label class="field">
+        <span>Threshold <em>f</em></span>
+        <select id="scp-threshold">
+          <option value="1/2">50%</option>
+          <option value="2/3" selected>2/3</option>
+          <option value="3/4">75%</option>
+          <option value="1/1">100%</option>
+        </select>
+      </label>
+      <div class="knobs">
+        <div class="knob">
+          <label><span>Genesis size</span><output id="genesis-size-out">20</output></label>
+          <input id="genesis-size" type="range" min="1" max="60" step="1" value="20">
+        </div>
+      </div>
+      <p class="hint">FBA model: validators survive peer-pruning; quorum set = self + followed validators; genesis = most-followed validators.</p>
+    </section>
+
+    <section class="panel" data-view-only="eigentrust">
+      <h2>2 · EigenTrust settings</h2>
+      <div class="knobs">
+        <div class="knob">
+          <label><span>Pre-trust weight α</span><output id="et-alpha-out">0.15</output></label>
+          <input id="et-alpha" type="range" min="0.01" max="0.5" step="0.01" value="0.15">
+        </div>
+        <div class="knob">
+          <label><span>Shared pre-trusted size</span><output id="pretrust-out">20</output></label>
+          <input id="pretrust-size" type="range" min="1" max="60" step="1" value="20">
+        </div>
+      </div>
+      <label class="field">
+        <span>Personal POV pre-trust seed</span>
+        <select id="pov-mode">
+          <option value="followees" selected>Own followees — pattern as seed</option>
+          <option value="self">Self — classic personalized PageRank</option>
+        </select>
+      </label>
+      <p class="hint">
+        <b>Shared</b> = one global pre-trust set (top most-followed non-sybil accounts).
+        <b>Personal</b> = each node's own pre-trust distribution over the accounts it
+        follows, uniform — i.e. personalized EigenTrust / personalized PageRank.
+        Sybils are excluded from the shared pre-trust set.
+      </p>
+    </section>
+
+    <section class="panel" data-view-only="eigentrust">
+      <h2>3 · Sybil simulation</h2>
+      <div id="sybil-knobs" class="knobs"></div>
+      <p class="hint">
+        Sybil accounts are appended to the same base graph. They gain weight only if
+        organic trust reaches them (<b>sybil inflow</b>) or they are in the pre-trust
+        set; a closed sybil clique alone leaks its mass back to pre-trusted peers at
+        every α step. Changes regenerate deterministically with the same seed.
+      </p>
+    </section>
+
+    <section class="panel">
+      <h2>How to read this</h2>
+      <p class="hint">
+        The <b>pattern</b> is the invariant table (degree tails, reciprocity, closure,
+        communities, core–periphery). Presets are fitted against measured datasets
+        — see <code>docs/social-graph-pattern.md</code>. Target metrics come from the
+        source graph; generated graphs run at your chosen scale, so scale-dependent
+        invariants drift. Toggle views above the results to switch between the FBA/SCP
+        analysis and the EigenTrust + sybil laboratory.
+      </p>
+    </section>
+  </aside>
+
+  <main class="main">
+    <div class="view-tabs" id="view-tabs" role="tablist" aria-label="Analysis view">
+      <button class="view-tab active" data-view="scp" role="tab" aria-selected="true">FBA / SCP</button>
+      <button class="view-tab" data-view="eigentrust" role="tab" aria-selected="false">EigenTrust &amp; Sybils</button>
+    </div>
+
+    <section id="scp-cards" class="cards" data-view-only="scp"></section>
+    <section id="et-cards" class="cards" data-view-only="eigentrust"></section>
+
+    <section class="panel graph-panel">
+      <div class="graph-head">
+        <h2>Graph <span id="graph-subtitle" class="graph-sub"></span></h2>
+        <div class="graph-tools">
+          <label class="field inline">
+            <span>Color by</span>
+            <select id="color-mode"></select>
+          </label>
+          <label class="check inline">
+            <input id="show-edges" type="checkbox" checked> Edges
+          </label>
+          <span id="graph-hint" class="hint"></span>
+        </div>
+      </div>
+      <div class="graph-wrap">
+        <svg id="graph-svg" role="img" aria-label="Generated social graph"></svg>
+        <div id="tooltip" class="tooltip hidden"></div>
+      </div>
+      <div id="graph-legend" class="legend"></div>
+      <div id="wave-timeline" class="wave-timeline" data-view-only="scp"></div>
+      <div id="node-detail" class="node-detail hidden"></div>
+    </section>
+
+    <section id="view-scp" class="view-section" data-view-only="scp">
+      <div class="two-col">
+        <div class="panel">
+          <h2>Pattern vs measured target</h2>
+          <div id="compare-table" class="compare-wrap"></div>
+          <p id="compare-note" class="hint"></p>
+        </div>
+        <div class="panel">
+          <h2>SCP cascade detail</h2>
+          <div id="scp-detail" class="detail-block"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-et" class="view-section" data-view-only="eigentrust">
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 id="et-ranking-title">Top trusted · EigenTrust</h2>
+            <button id="pov-reset" class="ghost small hidden">← Global view</button>
+          </div>
+          <p id="et-ranking-note" class="hint"></p>
+          <div id="et-ranking" class="list"></div>
+        </div>
+        <div class="panel">
+          <h2>Convergence · shared vs personal pre-trust</h2>
+          <div id="convergence-chart" class="chart"></div>
+          <p id="convergence-note" class="hint"></p>
+          <h2 class="spaced">Sybil simulation detail</h2>
+          <div id="sybil-detail" class="detail-block"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="vendor/d3.min.js"></script>
+<script src="pattern-core.js"></script>
+<script src="pattern-lab.js"></script>
+</body>
+</html>

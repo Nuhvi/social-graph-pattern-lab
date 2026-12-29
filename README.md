@@ -1,0 +1,71 @@
+# Social Graph Pattern Lab
+
+Profile real social follow/trust graphs, turn their structural pattern into
+synthetic benchmark graphs, and analyse those graphs with **FBA / SCP** and
+**EigenTrust** — plus a browser lab for interactive exploration.
+
+## What is here
+
+| Area | Files |
+| --- | --- |
+| Pattern spec | [`docs/social-graph-pattern.md`](docs/social-graph-pattern.md) |
+| Invariant profiler | `scripts/profile_graph.py` |
+| Synthetic generator + calibrated presets | `scripts/generate_graph.py` |
+| Profile comparison | `scripts/compare_profiles.py` |
+| SCP + EigenTrust analysis | `scripts/analyze_metrics.py` |
+| Multi-seed benchmark sweeps | `scripts/benchmark.py` |
+| Tests / parity checks | `scripts/test_pattern.py` |
+| Interactive browser lab | [`web/pattern-lab.html`](web/pattern-lab.html) |
+
+Tooling is standard-library Python for the CLI, with a JS mirror for the
+browser lab (D3 is vendored in `web/vendor/`).
+
+## Quick start
+
+```bash
+# Profile any directed follow/trust graph
+python3 scripts/profile_graph.py edges.csv --nodes accounts.txt --json /tmp/profile.json
+
+# Generate a synthetic graph from a calibrated preset
+python3 scripts/generate_graph.py --preset epinions-trust --nodes 2000 --seed 42 \
+  --out /tmp/synth.csv --nodes-out /tmp/synth-nodes.txt
+
+# Analyse it with SCP/FBA + EigenTrust
+python3 scripts/analyze_metrics.py /tmp/synth.csv --scp-threshold 2/3
+
+# Benchmark sweep across seeds/knobs
+python3 scripts/benchmark.py --preset epinions-trust --nodes 1500 --seeds 10 \
+  --sweep "p_out_one=0.2,0.4;reciprocity=0.1,0.5" --out /tmp/bench.csv
+
+# Regression + Python/JS parity tests
+python3 scripts/test_pattern.py
+```
+
+`benchmark.py` writes raw per-run rows plus `<out>.summary.csv` with quorum-hit
+rate, median/IQR agreement, holdouts and EigenTrust means per sweep cell.
+
+## Presets
+
+Fitted against external public datasets (not one platform):
+
+| Preset | Reference pattern |
+| --- | --- |
+| `epinions-trust` | SNAP `soc-Epinions1` directed trust graph |
+| `slashdot-symmetric` | SNAP `soc-Slashdot0902` symmetric friendship graph |
+| `fedi-mastodon` | FediData Mastodon federated follow graph |
+| `bluesky-modern` | Bluesky 2025 follow snapshot (exact degree stats + sample closure) |
+| `modern-follow` | generic dense-follow defaults (not fitted to a dataset) |
+
+Presets are approximate regime points, not exact clones; fit quality, known
+gaps and methodology are documented in `docs/social-graph-pattern.md`.
+
+## Interactive lab
+
+Open [`web/pattern-lab.html`](web/pattern-lab.html) directly in a browser
+(works over `file://`).
+
+- **FBA / SCP tab:** SCP cascade metrics, wave timeline, pattern-vs-target
+  comparison, graph colored by wave/community/role.
+- **EigenTrust & Sybils tab:** global EigenTrust vs personal POV (own followees
+  as pre-trust seed or self-anchored PPR), convergence chart, sybil simulation
+  with inflow and trust-capture metrics, graph coloring by score/POV/sybil/role.
