@@ -115,6 +115,8 @@
     colorModeScp: "scp", colorModeEt: "catastrophe", colorMode: "catastrophe",
     povNode: null, pov: null, povCache: new Map(),
     povSample: null, povSampleKey: null,
+    dhtResult: null, dhtWeights: null, combinedWeights: null,
+    dhtConfigKey: "off", sybilPovDhtKey: null, sybilPovExplicit: null,
     viz: null,
   };
   let regenTimer = null;
@@ -258,6 +260,13 @@
       pretrust_size: Math.round(Number($("pretrust-size").value) || 20),
       pov_mode: $("pov-mode").value,
       scp_exclude_sybils: $("scp-exclude-sybils").checked,
+      dht_share: Number($("dht-share").value) || 0,
+      dht_degree: Math.max(1, Math.round(Number($("dht-degree").value) || 20)),
+      dht_target_mode: $("dht-target-mode").value,
+      dht_sybil_multiplier: Math.max(0, Number($("dht-sybil-multiplier").value) || 5),
+      dht_skew_fraction: Number($("dht-skew-fraction").value) || 0,
+      dht_weight_mode: $("dht-weight-mode").value,
+      dht_seed: Math.max(1, Math.round(Number($("dht-seed").value) || 1)),
     };
   }
 
@@ -270,20 +279,75 @@
       s.scp_threshold, s.genesis_size, state.graph.ids, exclude);
     state.scp.sybil_mode = (state.graph.sybilIds || []).length
       ? (s.scp_exclude_sybils ? "oracle_excluded" : "participant") : "no_sybils";
-    state.et = core.analyzeEigenTrust(full.outSets, full.inSets,
-      s.eigentrust_alpha, s.pretrust_size, state.graph.sybilIds,
-      1e-10, 500, state.graph.ids);
     const sybils = state.graph.sybilIds || [];
+    const dhtOn = s.dht_share > 0 && s.dht_degree > 0;
+    state.dhtConfigKey = dhtOn
+      ? [s.dht_share, s.dht_degree, s.dht_target_mode, s.dht_sybil_multiplier,
+         s.dht_skew_fraction, s.dht_weight_mode, s.dht_seed].join("|")
+      : "off";
+    if (dhtOn) {
+      const layer = core.buildDhtImplicitLayer(full.outSets, sybils, {
+        share: s.dht_share,
+        degree: s.dht_degree,
+        target_mode: s.dht_target_mode,
+        sybil_multiplier: s.dht_sybil_multiplier,
+        skew_fraction: s.dht_skew_fraction,
+        weight_mode: s.dht_weight_mode,
+        seed: s.dht_seed,
+      });
+      const combined = core.combineTrustWeights(full.outSets, layer.weights,
+        layer.explicit_scale);
+      const baseEt = core.analyzeEigenTrust(full.outSets, full.inSets,
+        s.eigentrust_alpha, s.pretrust_size, sybils,
+        1e-10, 500, state.graph.ids);
+      const combEt = core.analyzeEigenTrust(full.outSets, full.inSets,
+        s.eigentrust_alpha, s.pretrust_size, sybils,
+        1e-10, 500, state.graph.ids, combined, layer.weights);
+      const impEt = core.analyzeEigenTrust(full.outSets, full.inSets,
+        s.eigentrust_alpha, s.pretrust_size, sybils,
+        1e-10, 500, state.graph.ids, layer.weights);
+      state.et = combEt;
+      state.dhtWeights = layer.weights;
+      state.combinedWeights = combined;
+      state.dhtResult = {
+        params: layer.params,
+        implicit_edges: layer.implicit_edges,
+        implicit_weight_total: layer.implicit_weight_total,
+        sybil_target_weight_share: layer.sybil_target_weight_share,
+        sybil_target_edge_share: layer.sybil_target_edge_share,
+        skewed_observers: layer.skewed_observers,
+        explicit_only: baseEt,
+        implicit_only: impEt,
+        delta_sybil_share: (combEt.sybil_trust_share || 0)
+          - (baseEt.sybil_trust_share || 0),
+      };
+    } else {
+      state.dhtWeights = null;
+      state.combinedWeights = null;
+      state.dhtResult = null;
+      state.et = core.analyzeEigenTrust(full.outSets, full.inSets,
+        s.eigentrust_alpha, s.pretrust_size, state.graph.sybilIds,
+        1e-10, 500, state.graph.ids);
+    }
     if (sybils.length) {
       if (state.sybilPovGraph !== state.graph ||
-          state.sybilPovAlpha !== s.eigentrust_alpha || !state.sybilPov) {
+          state.sybilPovAlpha !== s.eigentrust_alpha ||
+          state.sybilPovDhtKey !== state.dhtConfigKey || !state.sybilPov) {
         state.sybilPov = core.analyzeSybilPovShares(
-          full.outSets, full.inSets, sybils, s.eigentrust_alpha);
+          full.outSets, full.inSets, sybils, s.eigentrust_alpha,
+          1e-10, 2000, state.combinedWeights);
+        state.sybilPovExplicit = dhtOn
+          ? core.analyzeSybilPovShares(full.outSets, full.inSets, sybils,
+              s.eigentrust_alpha)
+          : null;
         state.sybilPovGraph = state.graph;
         state.sybilPovAlpha = s.eigentrust_alpha;
+        state.sybilPovDhtKey = state.dhtConfigKey;
       }
     } else {
-      state.sybilPov = null; state.sybilPovGraph = null; state.sybilPovAlpha = null;
+      state.sybilPov = null; state.sybilPovGraph = null;
+      state.sybilPovAlpha = null; state.sybilPovExplicit = null;
+      state.sybilPovDhtKey = null;
     }
   }
 
@@ -354,7 +418,8 @@
 
   function ensurePovSample() {
     const s = readAlgoSettings();
-    const key = [state.graph.n, state.graph.edges.length, s.eigentrust_alpha, s.pov_mode].join("|");
+    const key = [state.graph.n, state.graph.edges.length, s.eigentrust_alpha,
+                 s.pov_mode, state.dhtConfigKey].join("|");
     if (state.povSampleKey === key && state.povSample) return;
     const p = state.profile;
     const syb = new Set(state.graph.sybilIds || []);
@@ -389,10 +454,11 @@
 
   function computePov(nodeIndex) {
     const s = readAlgoSettings();
-    const key = [nodeIndex, s.eigentrust_alpha, s.pov_mode].join("|");
+    const key = [nodeIndex, s.eigentrust_alpha, s.pov_mode, state.dhtConfigKey].join("|");
     if (state.povCache.has(key)) return state.povCache.get(key);
     const res = core.analyzeEigenTrustPOV(state.profile.outSets, state.profile.inSets,
-      nodeIndex, s.eigentrust_alpha, s.pov_mode, state.graph.sybilIds);
+      nodeIndex, s.eigentrust_alpha, s.pov_mode, state.graph.sybilIds,
+      1e-10, 800, state.dhtResult ? state.combinedWeights : null);
     state.povCache.set(key, res);
     return res;
   }
@@ -636,9 +702,38 @@
           ${kv("Selected POV sybil share", povStats ? pct(povStats.share) : "—")}
         </div>`;
     }
+    let dhtCard = "";
+    if (state.dhtResult) {
+      const d = state.dhtResult, fa = e.flow_attribution || {};
+      const baseShare = d.explicit_only.sybil_trust_share || 0;
+      const combShare = e.sybil_trust_share || 0;
+      const signedPct = (v) => (v >= 0 ? "+" : "") + pct(v);
+      const catBase = state.sybilPovExplicit ? state.sybilPovExplicit : null;
+      const catNow = state.sybilPov || null;
+      const catLine = catBase && catNow
+        ? `${catBase.followees.catastrophic_count} → ${catNow.followees.catastrophic_count} own-followees · ` +
+          `${catBase.self.catastrophic_count} → ${catNow.self.catastrophic_count} self`
+        : "—";
+      dhtCard = `
+      <div class="card wide">
+        <h3>DHT implicit trust <span class="badge">β ${pct(d.params.share)} · degree ${d.params.degree} · ${d.params.target_mode}</span></h3>
+        <div class="big">${pct(fa.implicit_mass || 0)} <small>of trust mass flows via implicit DHT edges</small></div>
+        <div class="subline">Sybil global share ${pct(baseShare)} → ${pct(combShare)} (${signedPct(d.delta_sybil_share)}) · sybil target weight share ${pct(d.sybil_target_weight_share)} · ${d.implicit_edges.toLocaleString()} implicit links${d.params.target_mode === "sybil-skew" ? ` · ${pct(d.params.skew_fraction)} observers ×${d.params.sybil_multiplier}` : ""}</div>
+        <div class="metrics">
+          ${kv("Anchor / explicit / implicit mass", `${pct(fa.anchor_mass || 0)} / ${pct(fa.explicit_mass || 0)} / ${pct(fa.implicit_mass || 0)}`)}
+          ${kv("Sybil mass: anchor / explicit / implicit", `${pct(fa.sybil_mass_anchor || 0)} / ${pct(fa.sybil_mass_explicit || 0)} / ${pct(fa.sybil_mass_implicit || 0)}`)}
+          ${kv("Skewed observers", d.params.target_mode === "sybil-skew" ? `${num(d.skewed_observers)} · ×${d.params.sybil_multiplier}` : "— (uniform)")}
+          ${kv("Implicit weights", `${num(d.implicit_weight_total, 1)} total · ${d.params.weight_mode}`)}
+          ${kv("Catastrophic POV (baseline → combined)", catLine)}
+          ${kv("Sybil target edge share", pct(d.sybil_target_edge_share))}
+          ${kv("Implicit-only top-10 share", pct(d.implicit_only.top10_share))}
+          ${kv("Pretrust unchanged", "explicit graph only")}
+        </div>
+      </div>`;
+    }
     $("et-cards").innerHTML = `
       <div class="card">
-        <h3>Global EigenTrust <span class="badge">α = ${e.alpha}</span></h3>
+        <h3>Global EigenTrust <span class="badge">α = ${e.alpha}${state.dhtResult ? " · + DHT implicit" : ""}</span></h3>
         <div class="big">${pct(e.top10_share)} <small>trust in top 10</small></div>
         <div class="subline">Shared pre-trust: top ${e.pretrust_size} most-followed by non-sybil accounts</div>
         <div class="metrics">
@@ -659,7 +754,8 @@
           ${kv("Selected POV iterations", povIter == null ? "—" : `${povIter}${state.pov.converged ? " ✓" : " (cap)"}`)}
           ${kv("POV mode", $("pov-mode").value === "followees" ? "own followees" : "self (PPR)")}
         </div>
-      </div>`;
+      </div>
+      ${dhtCard}`;
   }
 
   function renderEtRanking() {
@@ -668,7 +764,7 @@
     let scores, nodes, isPov = false;
     if (state.povNode == null || !state.pov) {
       title.textContent = "Top trusted · EigenTrust";
-      note.innerHTML = `Global EigenTrust scores (shared pre-trust set). Click a node in the graph — or a row — to see the global trust ranking from its own POV.`;
+      note.innerHTML = `Global EigenTrust scores (shared pre-trust set${state.dhtResult ? " + weak implicit DHT trust" : ""}). Click a node in the graph — or a row — to see the global trust ranking from its own POV.`;
       scores = e.scores; nodes = e.top_nodes; reset.hidden = true;
     } else {
       const pov = state.pov, nodeId = g.ids[state.povNode];
@@ -794,8 +890,9 @@
       <div><b>${status}.</b> ${state.scp && state.scp.sybil_mode === "participant"
         ? "Sybils participate in FBA/SCP (non-oracle mode)."
         : "Sybils are oracle-excluded from FBA/SCP analysis."} This capture is measured in EigenTrust (global + selected POV).</div>
-      <div><b>Catastrophic POV:</b> an honest account counts if its own POV gives sybils more than 50% of trust mass. In the graph, such honest nodes are ringed in red with a halo in every EigenTrust color mode (and highlighted by default in the Catastrophic color mode). Both personal pre-trust modes are computed exactly for all nodes via reverse propagation.</div>
+      <div><b>Catastrophic POV:</b> an honest account counts if its own POV gives sybils more than 50% of trust mass. In the graph, such honest nodes are ringed in red with a halo in every EigenTrust color mode (and highlighted by default in the Catastrophic color mode). Both personal pre-trust modes are computed exactly for all nodes via reverse propagation.${state.dhtResult ? " Current POV mode includes the DHT implicit layer; the explicit-only baseline is shown in the DHT card." : ""}</div>
       <div>Strategy <b>${params.sybil_strategy}</b> · targets ${params.sybil_targets} · cell size ${params.sybil_cell_size || "all"} · ${Number(params.sybil_frac).toFixed(2)} sybils per honest account · inflow ${pct(params.sybil_inflow_frac)}. Closed cliques need inflow: mass leaks to pre-trusted peers at each α step (≈(1−α)/α amplification of whatever trust reaches them).</div>
+      ${state.dhtResult ? `<div><b>DHT implicit layer:</b> β=${pct(state.dhtResult.params.share)} of each active row goes to ${state.dhtResult.params.degree} DHT targets (${state.dhtResult.params.target_mode}, ${state.dhtResult.params.weight_mode} weights, seed ${state.dhtResult.params.seed}). Implicit links are not drawn; global/POV scores and rings use the combined weighted rows.</div>` : ""}
       ${catListHtml}`;
     $("sybil-detail").querySelectorAll(".cat-chip").forEach(btn => {
       btn.addEventListener("click", () => selectPovByIndex(Number(btn.dataset.idx)));
@@ -1113,10 +1210,16 @@
       ["genesis-size", "genesis-size-out", v => String(v)],
       ["et-alpha", "et-alpha-out", v => Number(v).toFixed(2)],
       ["pretrust-size", "pretrust-out", v => String(v)],
+      ["dht-share", "dht-share-out", v => Number(v).toFixed(2)],
+      ["dht-degree", "dht-degree-out", v => String(Math.round(Number(v)))],
+      ["dht-sybil-multiplier", "dht-sybil-multiplier-out", v => Number(v).toFixed(1)],
+      ["dht-skew-fraction", "dht-skew-fraction-out", v => Number(v).toFixed(2)],
     ]) {
       $(id).addEventListener("input", () => { $(outId).textContent = fmt($(id).value); });
     }
-    for (const id of ["scp-threshold", "genesis-size", "et-alpha", "pretrust-size", "pov-mode", "scp-exclude-sybils"]) {
+    for (const id of ["scp-threshold", "genesis-size", "et-alpha", "pretrust-size", "pov-mode",
+                      "scp-exclude-sybils", "dht-share", "dht-degree", "dht-target-mode",
+                      "dht-sybil-multiplier", "dht-skew-fraction", "dht-weight-mode", "dht-seed"]) {
       $(id).addEventListener("change", rerunAlgorithms);
     }
     let resizeTimer = null;

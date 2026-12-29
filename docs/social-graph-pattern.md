@@ -396,25 +396,79 @@ a single failing 2/3 run as a graph artifact.
   majority-sybil stress graph: 58/800 (7.2%) honest nodes in own-followees mode,
   29/800 (3.6%) in self-PPR mode.
 
+### Weak implicit DHT trust layer
+
+`build_dht_implicit_layer` / `analyze_graph(..., dht_params=...)` (and the JS
+mirror `buildDhtImplicitLayer`, `analyzeEigenTrust` weighted arguments) adds an
+optional additive layer of weak trust for nodes an account has seen in a DHT
+(routing-table-like degree) but does not explicitly follow. The explicit graph
+is unchanged and pre-trust stays explicit-only.
+
+- Each active follower i with explicit out-degree d keeps explicit edges at
+  weight 1 and assigns total implicit weight `share/(1−share) · d` to `degree`
+  distinct sampled targets. After row normalization the implicit share of that
+  row is exactly `share`; sinks remain dangling. `β=1` is supported: explicit
+  edges get weight 0 (`explicit_scale=0`), so all trust of active rows flows to
+  implicit DHT targets while pre-trust remains computed from the explicit
+  graph. `weight_mode=equal` splits the
+  ledger evenly; `weight_mode=random` draws iid uniform(0,1) per-link weights
+  and normalizes them to the same row budget.
+- `target_mode=uniform` samples all accounts uniformly. `target_mode=sybil-skew`
+  applies a sybil sampling multiplier to a fraction `skew_fraction` of
+  observers (e.g. observers whose DHT neighborhood is sybil-enriched); the
+  remaining observers sample uniformly. This is an observer-model stress test,
+  not a hard-coded sybil bonus.
+- Uniform implicit links behave mathematically like an extra teleport
+  distribution: with a constant row share β the implicit component is
+  approximately equivalent to `α' = α + (1−α)β` and a teleport mixture
+  `(α p + (1−α)β u)/α'`. Keep β small (0.05–0.15) so explicit trust remains
+  dominant; β=0.1 with α=0.15 means ~36% of teleport mass is uniform.
+- Reporting: `dht_implicit` contains the layer params, implicit edge/weight
+  totals, sybil target weight/edge share, skewed observer count, and explicit-
+  only / implicit-only / combined ablations. The combined result includes
+  `flow_attribution`: exact equilibrium incoming mass split into `anchor`
+  (teleport + dangling), `explicit`, and `implicit` channels, with sybil and
+  honest components; the three channel masses sum to 1 and the three sybil
+  masses sum to `sybil_trust_share`. Weighted POV and catastrophic-POV
+  diagnostics use the same combined rows; `sybil_pov_explicit_only` keeps the
+  baseline.
+- CLI:
+  `python3 scripts/analyze_metrics.py edges.csv --truth truth.csv --pov-sybil \
+  --dht-share 0.1 --dht-degree 20 --dht-target-mode sybil-skew \
+  --dht-sybil-multiplier 10 --dht-skew-fraction 0.25 --dht-weight-mode equal`
+  (`--dht-seed` controls sampling). Example on `sybil-stress` N=2000 seed 42
+  (1200 sybils): explicit sybil share 0.142; uniform β=0.10 degree 20 raises it
+  to 0.268 with implicit mass 0.082 (sybil implicit mass 0.048, sybil target
+  weight share 0.596); 25% of observers skewed ×10 raises it to 0.301 (implicit
+  sybil mass 0.057, target share 0.689). In both cases explicit mass remains
+  ~0.74 and anchor ~0.18; catastrophe POV counts move only slightly.
+
 ---
 
 ## 8. Verification and tools
 
-- `python3 scripts/test_pattern.py`: **34 tests** covering profiler analytics
+- `python3 scripts/test_pattern.py`: **39 tests** covering profiler analytics
   (Gini, discrete tail tie handling, clustering, modularity, spectral gap,
   active communities, self loops, signed profile, overlap invariants), generator
   side-effect fixes (falls/lives, mutualize/out-degree preservation, sybil
   incoming preservation, template overlap/mode, unfollowed sources, out-degree
   mode, symmetric pairs, local closure, temporal burst/age, signed output),
-  SCP/EigenTrust fixtures, Python↔JS parity (including duplicates/self-loops,
-  POV EigenTrust, P1 generator features, local closure/age), and benchmark
-  schema/summary. Run `python3 scripts/test_pattern.py`.
+  SCP/EigenTrust fixtures, weighted rows + DHT implicit-layer budget/skew/
+  ablation/flow attribution, Python↔JS parity (including duplicates/self-loops,
+  POV EigenTrust, weighted DHT parity, P1 generator features, local closure/
+  age), and benchmark schema/summary. Run `python3 scripts/test_pattern.py`.
 - `web/pattern-lab.html`: FBA/SCP tab (unchanged generic view) and EigenTrust &
   Sybils tab (POV click-through, convergence chart, sybil lab). Works over
   `file://`.
 - JS limitations: `computeProfile` in `web/pattern-core.js` is a subset (no
   k-core/shortest paths/spectral/temporal/overlap invariants), JS generator has
   no timestamp or signed output; parity tests cover the shared subset/analyzers.
+  Weighted EigenTrust and `buildDhtImplicitLayer` are mirrored in the JS core
+  (and `analyzeGraph(..., {dht})`); the browser lab exposes the DHT implicit
+  layer controls in the EigenTrust sidebar and the DHT results card. Implicit
+  links are not drawn on the force-directed graph (only the underlying explicit
+  graph edges are), but global/POV scores, rings, rankings and attribution use
+  the combined weighted rows.
 - Future work: full multilevel Louvain/Leiden + truth recovery metrics, stronger
   local-clique generator, unbiased/timed modern follow sample, signed
   EigenTrust/SCP variants, temporal preset fitting, `modern-follow` empirical fit.

@@ -539,6 +539,184 @@ class AnalyzerTests(unittest.TestCase):
         self.assertAlmostEqual(sum(pov["scores"]), 1.0, places=6)
         self.assertGreater(pov["scores"][1], pov["scores"][0])
 
+    def test_weighted_eigentrust_and_flow_attribution(self):
+        # explicit 0->1, 1->0, 2->1; implicit 0->2 and 1->3; node 3 is sybil.
+        out = [{1}, {0}, {1}, set()]
+        inn = [{1}, {0, 2}, set(), set()]
+        imp = [{2: 0.5}, {3: 0.5}, {}, {}]
+        combined = am.combine_trust_weights(out, imp)
+        et = am.analyze_eigentrust(
+            out, inn, alpha=0.15, pretrust_size=1, pretrust_nodes=[0],
+            sybil_nodes=[3], out_weights=combined, implicit_weights=imp,
+        )
+        self.assertTrue(et["converged"])
+        self.assertAlmostEqual(sum(et["scores"]), 1.0, places=6)
+        fa = et["flow_attribution"]
+        self.assertAlmostEqual(fa["anchor_mass"] + fa["explicit_mass"]
+                               + fa["implicit_mass"], 1.0, places=6)
+        self.assertGreater(fa["implicit_mass"], 0.0)
+        syb_chan = (fa["sybil_mass_anchor"] + fa["sybil_mass_explicit"]
+                    + fa["sybil_mass_implicit"])
+        self.assertAlmostEqual(syb_chan, et["sybil_trust_share"], places=6)
+        self.assertAlmostEqual(fa["sybil_mass_anchor"], 0.0, places=9)
+        self.assertGreater(fa["sybil_mass_implicit"], 0.0)
+        # weighted node 0 splits 1:0.5 between 1 and 2, so 2 gets trust that it
+        # would not get in the unweighted graph (where 0 only follows 1).
+        base = am.analyze_eigentrust(out, inn, alpha=0.15, pretrust_size=1,
+                                     pretrust_nodes=[0], sybil_nodes=[3])
+        self.assertNotAlmostEqual(base["scores"][2], et["scores"][2], places=6)
+        self.assertLess(et["sybil_trust_share"], 1.0)
+
+    def test_weighted_pov_shares_match_direct(self):
+        out = [{1, 2}, {0}, {0}, {1}]
+        inn = [{1, 2}, {0, 3}, {0}, set()]
+        imp = [{3: 0.4}, {}, {3: 1.0}, {}]
+        combined = am.combine_trust_weights(out, imp)
+        syb = [3]
+        sh = am.analyze_sybil_pov_shares(out, inn, syb, 0.15,
+                                         out_weights=combined)
+        for node in (0, 1, 2):
+            for mode, key in (("followees", "followees"), ("self", "self")):
+                direct = am.analyze_eigentrust_pov(
+                    out, inn, node, 0.15, mode, syb, out_weights=combined,
+                )
+                expected = sum(direct["scores"][u] for u in syb)
+                self.assertAlmostEqual(sh[key]["shares"][node], expected, places=7)
+
+    def test_dht_implicit_layer_budget_and_modes(self):
+        n = 100
+        # ring-like explicit graph, every node follows the next two
+        out = [{(i + 1) % n, (i + 2) % n} for i in range(n)]
+        out[0] = set()  # sink must stay dangling (no implicit row)
+        syb = list(range(n - 50, n))
+        layer = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=0.2, degree=8,
+            target_mode="uniform", seed=7,
+        )
+        self.assertEqual(len(layer["weights"]), n)
+        self.assertEqual(layer["weights"][0], {})
+        for i in range(1, n):
+            row = layer["weights"][i]
+            d = len(out[i])
+            self.assertLessEqual(len(row), 8)
+            self.assertGreater(len(row), 0)
+            self.assertNotIn(i, row)
+            imp_total = sum(row.values())
+            self.assertAlmostEqual(imp_total / (d + imp_total), 0.2, places=9)
+        # deterministic for the same seed
+        layer2 = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=0.2, degree=8,
+            target_mode="uniform", seed=1,
+        )
+        layer3 = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=0.2, degree=8,
+            target_mode="uniform", seed=1,
+        )
+        self.assertEqual(layer2["weights"], layer3["weights"])
+        # random weights keep the same per-row budget and stay positive
+        layer_r = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=0.2, degree=8,
+            target_mode="uniform", weight_mode="random", seed=2,
+        )
+        for i in range(1, n):
+            row = layer_r["weights"][i]
+            d = len(out[i])
+            self.assertTrue(all(w > 0 for w in row.values()))
+            self.assertAlmostEqual(sum(row.values()) / (d + sum(row.values())), 0.2,
+                                   places=9)
+        # sybil-skewed observers sample sybils far more often; uniform tracks share
+        self.assertAlmostEqual(layer["sybil_target_weight_share"], 0.5, delta=0.15)
+        skew = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=0.2, degree=8,
+            target_mode="sybil-skew", sybil_multiplier=10.0,
+            skew_fraction=1.0, seed=3,
+        )
+        self.assertEqual(skew["skewed_observers"], n - 1)
+        self.assertGreater(skew["sybil_target_weight_share"], 0.75)
+        self.assertGreater(skew["sybil_target_weight_share"],
+                           layer["sybil_target_weight_share"] + 0.2)
+        # half the observers skewed stays between uniform and full skew
+        half = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=0.2, degree=8,
+            target_mode="sybil-skew", sybil_multiplier=10.0,
+            skew_fraction=0.5, seed=4,
+        )
+        self.assertGreater(half["sybil_target_weight_share"],
+                           layer["sybil_target_weight_share"])
+
+        # β=1: explicit weight scale goes to zero, active rows only have implicit
+        # targets, sinks still dangling; combined rows equal implicit rows.
+        full = am.build_dht_implicit_layer(
+            out, sybil_nodes=syb, share=1.0, degree=8,
+            target_mode="uniform", seed=5,
+        )
+        self.assertEqual(full["explicit_scale"], 0.0)
+        comb_full = am.combine_trust_weights(
+            out, full["weights"], full["explicit_scale"])
+        self.assertEqual(comb_full[0], {})
+        for i in range(1, n):
+            self.assertEqual(set(comb_full[i]), set(full["weights"][i]))
+            self.assertAlmostEqual(
+                sum(comb_full[i].values()), sum(full["weights"][i].values()))
+
+
+    def test_analyze_graph_dht_ablation_and_pretrust(self):
+        with tempfile.TemporaryDirectory() as td:
+            _run_gen({
+                "nodes": 180, "seed": 11, "sybil_frac": 0.5,
+                "sybil_strategy": "clique", "sybil_cell_size": 10,
+                "sybil_inflow_frac": 0.2,
+            }, td)
+            edges = list(pg.load_edges(str(Path(td) / "e.csv"), None, None, None)[0])
+            roles = pg.load_truth_roles(str(Path(td) / "t.csv"))
+            base = am.analyze_graph(edges, list(roles), roles, pov_sybil=True)
+            dht_params = {"share": 0.1, "degree": 12, "target_mode": "uniform",
+                          "seed": 5}
+            res = am.analyze_graph(edges, list(roles), roles, pov_sybil=True,
+                                   dht_params=dht_params)
+            d = res["dht_implicit"]
+            self.assertEqual(base["eigentrust"]["pretrust_nodes"],
+                             res["eigentrust"]["pretrust_nodes"])
+            self.assertEqual(base["eigentrust"]["top1_share"],
+                             d["explicit_only"]["top1_share"])
+            self.assertEqual(base["eigentrust"]["sybil_trust_share"],
+                             d["explicit_only"]["sybil_trust_share"])
+            self.assertAlmostEqual(
+                d["combined"]["sybil_trust_share"]
+                - d["explicit_only"]["sybil_trust_share"],
+                d["delta_sybil_share"], places=12,
+            )
+            fa = res["eigentrust"]["flow_attribution"]
+            self.assertAlmostEqual(fa["anchor_mass"] + fa["explicit_mass"]
+                                   + fa["implicit_mass"], 1.0, places=6)
+            self.assertAlmostEqual(
+                fa["sybil_mass_anchor"] + fa["sybil_mass_explicit"]
+                + fa["sybil_mass_implicit"],
+                res["eigentrust"]["sybil_trust_share"], places=6,
+            )
+            self.assertIn("sybil_pov_explicit_only", d)
+            self.assertGreater(d["implicit_edges"], 0)
+            # β=1: all local trust flows over implicit DHT edges (explicit_mass 0)
+            full = am.analyze_graph(
+                edges, list(roles), roles,
+                dht_params=dict(dht_params, share=1.0),
+            )
+            fa_full = full["eigentrust"]["flow_attribution"]
+            self.assertAlmostEqual(fa_full["explicit_mass"], 0.0, places=9)
+            self.assertAlmostEqual(fa_full["anchor_mass"] + fa_full["implicit_mass"],
+                                   1.0, places=6)
+            self.assertEqual(base["eigentrust"]["pretrust_nodes"],
+                             full["eigentrust"]["pretrust_nodes"])
+            skew_res = am.analyze_graph(
+                edges, list(roles), roles,
+                dht_params=dict(dht_params, target_mode="sybil-skew",
+                                sybil_multiplier=10.0, skew_fraction=1.0),
+            )
+            self.assertGreater(
+                skew_res["dht_implicit"]["sybil_target_weight_share"],
+                res["dht_implicit"]["sybil_target_weight_share"],
+            )
+
 
 @unittest.skipUnless(NODE, "node not installed")
 class ParityTests(unittest.TestCase):
@@ -671,6 +849,111 @@ process.stdin.on('end', () => {
             self.assertEqual(js["sybil_pov"]["self_count"], py_sp["self"]["catastrophic_count"])
             self.assertAlmostEqual(js["sybil_pov"]["followees_mean"], py_sp["followees"]["mean_honest_share"], places=6)
             self.assertAlmostEqual(js["sybil_pov"]["self_mean"], py_sp["self"]["mean_honest_share"], places=6)
+
+    def test_python_js_parity_weighted_dht(self):
+        edges = [(0, 1), (1, 0), (1, 2), (2, 1), (3, 1), (4, 0), (5, 3)]
+        syb = [4, 5]
+        imp = [{2: 0.5, 4: 0.25}, {5: 0.3}, {}, {4: 0.5}, {}, {}]
+        n, outs, ins, ids, idx = am.intern_graph(edges)
+        combined = am.combine_trust_weights(outs, imp)
+        py_et = am.analyze_eigentrust(
+            outs, ins, 0.15, 2, sybil_nodes=syb, ids=ids,
+            out_weights=combined, implicit_weights=imp,
+        )
+        py_pov = am.analyze_eigentrust_pov(
+            outs, ins, 0, 0.15, "followees", syb, out_weights=combined,
+        )
+        py_sp = am.analyze_sybil_pov_shares(outs, ins, syb, 0.15,
+                                            out_weights=combined)
+        script = r"""
+const core = require('./web/pattern-core.js');
+let raw = '';
+process.stdin.on('data', d => raw += d);
+process.stdin.on('end', () => {
+  const data = JSON.parse(raw);
+  const n = data.n;
+  const outSets = Array.from({ length: n }, () => new Set());
+  const inSets = Array.from({ length: n }, () => new Set());
+  for (const [u, v] of data.edges) { outSets[u].add(v); inSets[v].add(u); }
+  const toMaps = (rows) => rows.map(r => {
+    const m = new Map();
+    for (const [k, w] of Object.entries(r || {})) m.set(Number(k), w);
+    return m;
+  });
+  const imp = toMaps(data.imp);
+  const comb = core.combineTrustWeights(outSets, imp);
+  const et = core.analyzeEigenTrust(outSets, inSets, 0.15, 2, data.syb,
+    1e-10, 500, data.ids, comb, imp);
+  const pov = core.analyzeEigenTrustPOV(outSets, inSets, 0, 0.15, 'followees',
+    data.syb, 1e-10, 800, comb);
+  const sp = core.analyzeSybilPovShares(outSets, inSets, data.syb, 0.15,
+    1e-10, 2000, comb);
+  // JS builder budget check
+  const sets = Array.from({ length: 20 }, (_, i) => new Set([(i + 1) % 20]));
+  sets[0] = new Set();
+  const layer = core.buildDhtImplicitLayer(sets, [18, 19],
+    { share: 0.2, degree: 4, target_mode: 'uniform', seed: 3 });
+  let maxErr = 0;
+  for (let i = 1; i < 20; i++) {
+    let s = 0;
+    for (const w of layer.weights[i].values()) s += w;
+    maxErr = Math.max(maxErr, Math.abs(s / (1 + s) - 0.2));
+  }
+  const full = core.buildDhtImplicitLayer(sets, [18, 19],
+    { share: 1.0, degree: 4, target_mode: 'uniform', seed: 3 });
+  let fullOk = full.explicit_scale === 0;
+  for (let i = 1; i < 20; i++) {
+    if (!full.weights[i].size) fullOk = false;
+  }
+  const combFull = core.combineTrustWeights(sets, full.weights, full.explicit_scale);
+  for (let i = 1; i < 20; i++) {
+    let a = 0, b = 0;
+    for (const w of full.weights[i].values()) a += w;
+    for (const w of combFull[i].values()) b += w;
+    if (Math.abs(a - b) > 1e-12 || combFull[i].size !== full.weights[i].size) fullOk = false;
+  }
+  if (combFull[0].size !== 0) fullOk = false;
+  console.log(JSON.stringify({
+    scores: Array.from(et.scores),
+    top1: et.top1_share, top10: et.top10_share, gini: et.gini,
+    sybil: et.sybil_trust_share, flow: et.flow_attribution,
+    povScores: Array.from(pov.scores), povIter: pov.iterations,
+    spFollow: sp.followees.mean_honest_share,
+    spSelf: sp.self.mean_honest_share,
+    spCount: sp.followees.catastrophic_count + sp.self.catastrophic_count,
+    builderMaxErr: maxErr, builderEdges: layer.implicit_edges,
+    builderFullOk: fullOk,
+  }));
+});
+"""
+        js = self._node_eval(script, {
+            "n": n, "edges": edges, "syb": syb, "ids": ids,
+            "imp": [{str(k): v for k, v in row.items()} for row in imp],
+        })
+        for a, b in zip(js["scores"], py_et["scores"]):
+            self.assertAlmostEqual(a, b, places=8)
+        self.assertAlmostEqual(js["top1"], py_et["top1_share"], places=9)
+        self.assertAlmostEqual(js["top10"], py_et["top10_share"], places=9)
+        self.assertAlmostEqual(js["gini"], py_et["gini"], places=9)
+        self.assertAlmostEqual(js["sybil"], py_et["sybil_trust_share"], places=9)
+        for k in ("anchor_mass", "explicit_mass", "implicit_mass",
+                  "sybil_mass_anchor", "sybil_mass_explicit",
+                  "sybil_mass_implicit"):
+            self.assertAlmostEqual(js["flow"][k], py_et["flow_attribution"][k],
+                                   places=9, msg=k)
+        for a, b in zip(js["povScores"], py_pov["scores"]):
+            self.assertAlmostEqual(a, b, places=8)
+        self.assertEqual(js["povIter"], py_pov["iterations"])
+        self.assertAlmostEqual(js["spFollow"],
+                               py_sp["followees"]["mean_honest_share"], places=6)
+        self.assertAlmostEqual(js["spSelf"],
+                               py_sp["self"]["mean_honest_share"], places=6)
+        self.assertEqual(js["spCount"],
+                         py_sp["followees"]["catastrophic_count"]
+                         + py_sp["self"]["catastrophic_count"])
+        self.assertLess(js["builderMaxErr"], 1e-9)
+        self.assertGreater(js["builderEdges"], 0)
+        self.assertTrue(js["builderFullOk"])
 
     def test_js_p1_generator_features(self):
         script = r"""

@@ -33,6 +33,11 @@ python3 scripts/generate_graph.py --preset epinions-trust --nodes 2000 --seed 42
 # Analyse it with SCP/FBA + EigenTrust
 python3 scripts/analyze_metrics.py /tmp/synth.csv --scp-threshold 2/3
 
+# Add a weak implicit DHT trust layer (budgeted per row) + ablations/attribution
+python3 scripts/analyze_metrics.py /tmp/synth.csv --truth /tmp/synth-truth.csv \
+  --pov-sybil --dht-share 0.1 --dht-degree 20 --dht-target-mode sybil-skew \
+  --dht-sybil-multiplier 10 --dht-skew-fraction 0.25
+
 # Benchmark sweep across seeds/knobs
 python3 scripts/benchmark.py --preset epinions-trust --nodes 1500 --seeds 10 \
   --sweep "p_out_one=0.2,0.4;reciprocity=0.1,0.5" --out /tmp/bench.csv
@@ -81,3 +86,13 @@ Open [`web/pattern-lab.html`](web/pattern-lab.html) directly in a browser
   are excluded by default in an explicitly labelled **oracle** mode (known
   labels); uncheck "Exclude sybils (oracle)" to let sybils participate like any
   validator.
+- **DHT implicit trust:** in the EigenTrust sidebar, expand "DHT implicit trust
+  layer (weak, additive)" and raise "Implicit row share β" above 0 (range
+  0–1; β=1 sends all active-row trust to implicit DHT targets and removes
+  explicit-follow weight, while pre-trust still uses the explicit graph). Tune DHT
+  degree, uniform vs sybil-skewed target sampling, observer skew fraction,
+  multiplier, equal/random weights, and seed. A wide results card reports
+  implicit channel mass, anchor/explicit/implicit mass split, sybil mass by
+  channel, sybil target weight share, and explicit-only vs combined sybil share
+  and catastrophic-POV counts. POV, graph coloring and rankings use combined
+  weighted rows when enabled; implicit links themselves are not drawn.

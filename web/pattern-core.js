@@ -1503,9 +1503,58 @@
     };
   }
 
+  // --------------------------------------------------- weighted trust rows --
+  function weightEntries(row) {
+    if (row == null) return [];
+    if (row instanceof Map) return Array.from(row.entries());
+    if (Array.isArray(row)) {
+      // array of [target, weight] pairs (or plain array -> weight 1)
+      if (row.length && Array.isArray(row[0])) return row;
+      return row.map(j => [j, 1]);
+    }
+    if (typeof row === "object") {
+      return Object.keys(row).map(k => [Number(k), row[k]]);
+    }
+    return [];
+  }
+
+  function weightMap(row) {
+    if (row instanceof Map) return row;
+    const m = new Map();
+    for (const [j, w] of weightEntries(row)) {
+      if (w > 0) m.set(j, (m.get(j) || 0) + w);
+    }
+    return m;
+  }
+
+  function normalizeTrustRows(outSets, outWeights) {
+    const n = outSets.length;
+    const rows = new Array(n);
+    if (!outWeights) {
+      for (let i = 0; i < n; i++) {
+        const outs = outSets[i];
+        if (outs.size) {
+          const share = 1 / outs.size;
+          rows[i] = Array.from(outs, j => [j, share]);
+        }
+      }
+      return rows;
+    }
+    for (let i = 0; i < n; i++) {
+      let total = 0;
+      const entries = [];
+      for (const [j, w] of weightEntries(outWeights[i])) {
+        if (w > 0) { entries.push([j, w]); total += w; }
+      }
+      if (total > 0) rows[i] = entries.map(([j, w]) => [j, w / total]);
+    }
+    return rows;
+  }
+
   // ----------------------------------------------------------- EigenTrust --
   function analyzeEigenTrust(outSets, inSets, alpha = 0.15, pretrustSize = 20,
-                             sybilNodes = null, tol = 1e-10, maxIter = 500, ids = null) {
+                             sybilNodes = null, tol = 1e-10, maxIter = 500, ids = null,
+                             outWeights = null, implicitWeights = null) {
     const n = outSets.length;
     if (!n) return { error: "empty graph" };
     let pretrust;
@@ -1533,6 +1582,7 @@
     pretrust = pool.slice(0, Math.max(1, pretrustSize));
     const p = new Float64Array(n);
     for (const u of pretrust) p[u] = 1 / pretrust.length;
+    const rows = normalizeTrustRows(outSets, outWeights);
     let t = Float64Array.from(p);
     let iterations = 0, delta = 1;
     const deltas = [];
@@ -1541,11 +1591,9 @@
       for (let i = 0; i < n; i++) {
         const ti = t[i];
         if (ti === 0) continue;
-        const outs = outSets[i];
-        const d = outs.size;
-        if (d) {
-          const share = ti / d;
-          for (const j of outs) acc[j] += share;
+        const row = rows[i];
+        if (row) {
+          for (let k = 0; k < row.length; k++) acc[row[k][0]] += ti * row[k][1];
         } else {
           for (const j of pretrust) acc[j] += ti * p[j];
         }
@@ -1574,6 +1622,52 @@
       gini: gini(t), top_node: order[0],
       scores: t, top_nodes: order.slice(0, 10), deltas,
     };
+    if (implicitWeights && outWeights) {
+      const anchor = new Float64Array(n);
+      for (let j = 0; j < n; j++) anchor[j] = alpha * p[j];
+      const explicitMass = new Float64Array(n);
+      const implicitMass = new Float64Array(n);
+      let danglingTotal = 0;
+      for (let i = 0; i < n; i++) {
+        if (t[i] === 0) continue;
+        if (!rows[i]) { danglingTotal += t[i]; continue; }
+        const comb = weightEntries(outWeights[i]).filter(([, w]) => w > 0);
+        let totalW = 0;
+        for (const [, w] of comb) totalW += w;
+        if (totalW <= 0) { danglingTotal += t[i]; continue; }
+        const impRow = weightMap(implicitWeights[i] || null);
+        for (const [j, wComb] of comb) {
+          const delivered = (1 - alpha) * t[i] * (wComb / totalW);
+          const wImp = impRow.get(j) || 0;
+          const impPart = wImp > 0 ? delivered * Math.min(1, wImp / wComb) : 0;
+          implicitMass[j] += impPart;
+          explicitMass[j] += delivered - impPart;
+        }
+      }
+      if (danglingTotal) {
+        const add = (1 - alpha) * danglingTotal;
+        for (let j = 0; j < n; j++) anchor[j] += add * p[j];
+      }
+      const sset = new Set(sybilNodes || []);
+      const sumGroup = (vec, wantSybil) => {
+        let s = 0;
+        for (let u = 0; u < n; u++) if (sset.has(u) === wantSybil) s += vec[u];
+        return s;
+      };
+      let anchorMass = 0, explicitTotal = 0, implicitTotal = 0;
+      for (let j = 0; j < n; j++) {
+        anchorMass += anchor[j]; explicitTotal += explicitMass[j]; implicitTotal += implicitMass[j];
+      }
+      out.flow_attribution = {
+        anchor_mass: anchorMass, explicit_mass: explicitTotal, implicit_mass: implicitTotal,
+        sybil_mass_anchor: sumGroup(anchor, true),
+        sybil_mass_explicit: sumGroup(explicitMass, true),
+        sybil_mass_implicit: sumGroup(implicitMass, true),
+        honest_mass_anchor: sumGroup(anchor, false),
+        honest_mass_explicit: sumGroup(explicitMass, false),
+        honest_mass_implicit: sumGroup(implicitMass, false),
+      };
+    }
     if (sybilNodes && sybilNodes.length) {
       const sset = new Set(sybilNodes);
       let share = 0;
@@ -1595,7 +1689,7 @@
   // Dangling (out-degree 0) mass is redistributed via the same teleport vector.
   function analyzeEigenTrustPOV(outSets, inSets, node, alpha = 0.15,
                                 mode = "followees", sybilNodes = null,
-                                tol = 1e-10, maxIter = 800) {
+                                tol = 1e-10, maxIter = 800, outWeights = null) {
     const n = outSets.length;
     if (node < 0 || node >= n) throw new Error("bad POV node");
     const q = new Float64Array(n);
@@ -1605,6 +1699,7 @@
       const share = 1 / outSets[node].size;
       for (const v of outSets[node]) q[v] = share;
     }
+    const rows = normalizeTrustRows(outSets, outWeights);
     let t = Float64Array.from(q);
     let iterations = 0, delta = 1;
     const deltas = [];
@@ -1614,11 +1709,9 @@
       for (let i = 0; i < n; i++) {
         const ti = t[i];
         if (ti === 0) continue;
-        const outs = outSets[i];
-        const d = outs.size;
-        if (d) {
-          const share = ti / d;
-          for (const j of outs) acc[j] += share;
+        const row = rows[i];
+        if (row) {
+          for (let k = 0; k < row.length; k++) acc[row[k][0]] += ti * row[k][1];
         } else {
           dangling += ti;
         }
@@ -1665,13 +1758,14 @@
   // a = 1 + (1-alpha) C a ; r = 1_S + (1-alpha) C r
   // self-POV share(i) = r_i/a_i ; followees-POV share(i) = sum_f r_f / sum_f a_f
   function analyzeSybilPovShares(outSets, inSets, sybilNodes, alpha = 0.15,
-                                 tol = 1e-10, maxIter = 2000) {
+                                 tol = 1e-10, maxIter = 2000, outWeights = null) {
     const n = outSets.length;
     const sybSet = sybilNodes
       ? (sybilNodes instanceof Set ? sybilNodes : new Set(sybilNodes))
       : new Set();
     const outArr = new Array(n);
     for (let i = 0; i < n; i++) outArr[i] = Array.from(outSets[i]);
+    const rows = normalizeTrustRows(outSets, outWeights);
     const solve = (source) => {
       let x = Float64Array.from(source);
       const oneMinus = 1 - alpha;
@@ -1679,12 +1773,12 @@
         const nx = new Float64Array(n);
         let delta = 0;
         for (let i = 0; i < n; i++) {
-          const outs = outArr[i];
+          const row = rows[i];
           let v = source[i];
-          if (outs.length) {
+          if (row) {
             let s = 0;
-            for (let k = 0; k < outs.length; k++) s += x[outs[k]];
-            v += oneMinus * (s / outs.length);
+            for (let k = 0; k < row.length; k++) s += row[k][1] * x[row[k][0]];
+            v += oneMinus * s;
           }
           nx[i] = v;
           delta += Math.abs(v - x[i]);
@@ -1741,6 +1835,129 @@
     };
   }
 
+  // --------------------------------------------- DHT implicit-trust overlay --
+  function upperBound(arr, x) {
+    let lo = 0, hi = arr.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (arr[mid] <= x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  function buildDhtImplicitLayer(outSets, sybilNodes, params) {
+    const p = Object.assign({
+      share: 0.10, degree: 20, target_mode: "uniform",
+      sybil_multiplier: 5.0, skew_fraction: 0.0, weight_mode: "equal", seed: 1,
+    }, params || {});
+    const n = outSets.length;
+    const share = Number(p.share), degree = Math.floor(Number(p.degree));
+    if (!(share >= 0 && share <= 1)) throw new Error("share must be in [0, 1]");
+    if (share > 0 && !(degree >= 1)) throw new Error("degree must be >= 1 when share > 0");
+    if (!(p.target_mode === "uniform" || p.target_mode === "sybil-skew"))
+      throw new Error("target_mode must be uniform or sybil-skew");
+    if (!(p.weight_mode === "equal" || p.weight_mode === "random"))
+      throw new Error("weight_mode must be equal or random");
+    const syb = new Set(sybilNodes || []);
+    const rng = makeRng(p.seed);
+    const weights = new Array(n);
+    for (let i = 0; i < n; i++) weights[i] = new Map();
+    const outParams = {
+      share, degree, target_mode: p.target_mode,
+      sybil_multiplier: Number(p.sybil_multiplier),
+      skew_fraction: Number(p.skew_fraction),
+      weight_mode: p.weight_mode, seed: p.seed,
+    };
+    const explicitScale = share >= 1 ? 0.0 : 1.0;
+    const empty = () => ({
+      weights, params: outParams, explicit_scale: explicitScale,
+      implicit_edges: 0, implicit_weight_total: 0,
+      sybil_target_weight_share: 0, sybil_target_edge_share: 0, skewed_observers: 0,
+    });
+    if (share <= 0 || degree <= 0 || n < 2) return empty();
+    const cumUniform = new Array(n);
+    for (let i = 0; i < n; i++) cumUniform[i] = i + 1;
+    const totalUniform = n;
+    const useSkew = syb.size > 0 && p.target_mode === "sybil-skew";
+    let cumSkew = null, totalSkew = 0;
+    if (useSkew) {
+      cumSkew = new Array(n);
+      let accW = 0;
+      const mult = Math.max(0, outParams.sybil_multiplier);
+      for (let u = 0; u < n; u++) {
+        accW += syb.has(u) ? mult : 1;
+        cumSkew[u] = accW;
+      }
+      totalSkew = accW;
+    }
+    let skewedObservers = 0, implicitEdges = 0, implicitWeightTotal = 0;
+    let sybilEdgeCount = 0, sybilWeightTotal = 0;
+    for (let i = 0; i < n; i++) {
+      const d = outSets[i].size;
+      if (!d) continue;
+      let skewed = false;
+      if (useSkew && totalSkew > 0 && rng() < outParams.skew_fraction) {
+        skewed = true;
+        skewedObservers++;
+      }
+      const cum = skewed ? cumSkew : cumUniform;
+      const total = skewed ? totalSkew : totalUniform;
+      const want = Math.min(degree, n - 1);
+      const chosen = [];
+      const chosenSet = new Set();
+      let attempts = 0;
+      const maxAttempts = Math.max(100, want * 50);
+      while (chosen.length < want && attempts < maxAttempts) {
+        attempts++;
+        let j = upperBound(cum, rng() * total);
+        if (j >= n) j = n - 1;
+        if (j === i || chosenSet.has(j)) continue;
+        chosenSet.add(j);
+        chosen.push(j);
+      }
+      if (!chosen.length) continue;
+      const budget = share >= 1 ? d : share / (1 - share) * d;
+      const vals = chosen.map(() => p.weight_mode === "equal" ? 1.0 : rng() + 1e-12);
+      let vsum = 0;
+      for (const v of vals) vsum += v;
+      const row = new Map();
+      for (let k = 0; k < chosen.length; k++) {
+        const j = chosen[k];
+        const w = budget * vals[k] / vsum;
+        row.set(j, w);
+        implicitWeightTotal += w;
+        if (syb.has(j)) { sybilWeightTotal += w; sybilEdgeCount++; }
+      }
+      weights[i] = row;
+      implicitEdges += row.size;
+    }
+    return {
+      weights, params: outParams, explicit_scale: explicitScale,
+      implicit_edges: implicitEdges,
+      implicit_weight_total: implicitWeightTotal,
+      sybil_target_weight_share: implicitWeightTotal > 0
+        ? sybilWeightTotal / implicitWeightTotal : 0,
+      sybil_target_edge_share: implicitEdges ? sybilEdgeCount / implicitEdges : 0,
+      skewed_observers: skewedObservers,
+    };
+  }
+
+  function combineTrustWeights(outSets, implicitWeights, explicitScale = 1.0) {
+    const n = outSets.length;
+    const combined = new Array(n);
+    const scale = Number(explicitScale);
+    for (let i = 0; i < n; i++) {
+      const m = new Map();
+      if (scale > 0) for (const j of outSets[i]) m.set(j, scale);
+      const imp = weightMap(implicitWeights[i]);
+      for (const [j, w] of imp) {
+        if (w > 0) m.set(j, (m.get(j) || 0) + w);
+      }
+      combined[i] = m;
+    }
+    return combined;
+  }
+
   // ---------------------------------------------------------------- analyze --
   function analyzeGraph(graph, opts) {
     opts = opts || {};
@@ -1754,14 +1971,38 @@
       includeS ? null : graph.sybilIds);
     scp.sybil_mode = (graph.sybilIds && graph.sybilIds.length)
       ? (includeS ? "participant" : "oracle_excluded") : "no_sybils";
-    const et = analyzeEigenTrust(profile.outSets, profile.inSets, alpha, pretrustSize,
+    const etExplicit = analyzeEigenTrust(profile.outSets, profile.inSets, alpha, pretrustSize,
       graph.sybilIds, 1e-10, 500, graph.ids);
-    return { profile, scp, eigentrust: et, graph };
+    let et = etExplicit;
+    let dhtOut = null;
+    if (opts.dht) {
+      const layer = buildDhtImplicitLayer(profile.outSets, graph.sybilIds, opts.dht);
+      const combinedW = combineTrustWeights(profile.outSets, layer.weights,
+        layer.explicit_scale);
+      const etComb = analyzeEigenTrust(profile.outSets, profile.inSets, alpha, pretrustSize,
+        graph.sybilIds, 1e-10, 500, graph.ids, combinedW, layer.weights);
+      const etImp = analyzeEigenTrust(profile.outSets, profile.inSets, alpha, pretrustSize,
+        graph.sybilIds, 1e-10, 500, graph.ids, layer.weights);
+      et = etComb;
+      dhtOut = {
+        params: layer.params, implicit_edges: layer.implicit_edges,
+        implicit_weight_total: layer.implicit_weight_total,
+        sybil_target_weight_share: layer.sybil_target_weight_share,
+        sybil_target_edge_share: layer.sybil_target_edge_share,
+        skewed_observers: layer.skewed_observers,
+        explicit_only: etExplicit, implicit_only: etImp, combined: etComb,
+        delta_sybil_share: (etComb.sybil_trust_share || 0) - (etExplicit.sybil_trust_share || 0),
+      };
+    }
+    const out = { profile, scp, eigentrust: et, graph };
+    if (dhtOut) out.dht_implicit = dhtOut;
+    return out;
   }
 
   return {
     BASE_DEFAULTS, PRESETS, TARGETS,
     generateGraph, computeProfile, analyzeScp, analyzeEigenTrust,
     analyzeEigenTrustPOV, analyzeSybilPovShares, analyzeGraph, gini,
+    buildDhtImplicitLayer, combineTrustWeights,
   };
 });

@@ -100,6 +100,53 @@
         follows, uniform — i.e. personalized EigenTrust / personalized PageRank.
         Sybils are excluded from the shared pre-trust set.
       </p>
+
+      <details class="advanced" id="dht-details" open>
+        <summary>DHT implicit trust layer (weak, additive)</summary>
+        <div class="knob">
+          <label><span>Implicit row share β</span><output id="dht-share-out">0.00</output></label>
+          <input id="dht-share" type="range" min="0" max="1" step="0.01" value="0">
+        </div>
+        <div class="knob">
+          <label><span>DHT degree (targets per row)</span><output id="dht-degree-out">20</output></label>
+          <input id="dht-degree" type="range" min="2" max="64" step="1" value="20">
+        </div>
+        <label class="field">
+          <span>Target sampling</span>
+          <select id="dht-target-mode">
+            <option value="uniform" selected>Uniform random DHT sample</option>
+            <option value="sybil-skew">Sybil-enriched neighborhoods</option>
+          </select>
+        </label>
+        <div class="knob">
+          <label><span>Sybil sampling multiplier</span><output id="dht-sybil-multiplier-out">5.0</output></label>
+          <input id="dht-sybil-multiplier" type="range" min="1" max="20" step="0.5" value="5">
+        </div>
+        <div class="knob">
+          <label><span>Fraction of skewed observers</span><output id="dht-skew-fraction-out">0.00</output></label>
+          <input id="dht-skew-fraction" type="range" min="0" max="1" step="0.05" value="0">
+        </div>
+        <label class="field">
+          <span>Implicit link weights</span>
+          <select id="dht-weight-mode">
+            <option value="equal" selected>Equal (split row budget)</option>
+            <option value="random">Random iid, normalized to budget</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>DHT layer seed</span>
+          <input id="dht-seed" type="number" min="1" step="1" value="1">
+        </label>
+        <p class="hint">
+          Adds weak trust to a routing-table-like sample of DHT neighbors without
+          touching the pre-trust seeds. β is the per-row share of trust sent to
+          implicit targets (0 = off; 1 = all active-row trust goes to implicit
+          targets and explicit follows get zero local-trust weight, while
+          pre-trust still comes from top most-followed explicit accounts).
+          Implicit edges are not drawn on the graph, but global scores, POV,
+          rings and attribution include them.
+        </p>
+      </details>
     </section>
 
     <section class="panel" data-view-only="eigentrust">

@@ -133,6 +133,8 @@ button:disabled { opacity: 0.6; cursor: wait; }
   padding: 13px 15px;
   min-width: 0;
 }
+.cards .card.wide { grid-column: 1 / -1; }
+.cards .card.wide .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .card h3 {
   font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.09em;
   color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; gap: 8px;
